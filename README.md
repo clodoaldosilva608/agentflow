@@ -97,6 +97,36 @@ Todas as 23 telas individuais estão em
 > iOS ainda não tem binário: exige macOS/Xcode e conta de desenvolvedor
 > Apple. Nada aqui finge o contrário.
 
+### Provedores de IA e chaves de API
+
+Em **Configurações → Provedores de IA** você pode guardar **várias chaves**,
+de provedores diferentes, e escolher qual está ativa. Todos usam a API
+compatível com OpenAI (*chat completions*). Cada chave fica somente no
+**cofre do aparelho** — nunca no banco, nunca compartilhada. Cole a chave
+só dentro do aplicativo; nunca envie em chat ou print.
+
+| Provedor | Modelo sugerido | Gerar a chave |
+| --- | --- | --- |
+| Google Gemini | `gemini-2.5-flash` | <https://aistudio.google.com/apikey> |
+| OpenAI | `gpt-4o-mini` | <https://platform.openai.com/api-keys> |
+| Anthropic Claude | `claude-sonnet-4-5` | <https://console.anthropic.com/settings/keys> |
+| OpenRouter | `openai/gpt-4o-mini` | <https://openrouter.ai/keys> |
+| Groq | `llama-3.3-70b-versatile` | <https://console.groq.com/keys> |
+| Ollama (local, sem chave) | `llama3.2` | <https://ollama.com/download> |
+| Personalizado | URL livre compatível com OpenAI | painel do serviço |
+
+Passo a passo resumido (o aplicativo mostra o de cada provedor, com botão
+direto para o site oficial):
+
+1. Abra **Configurações → Provedores de IA → Adicionar provedor** e escolha
+   o provedor — URL e modelo são preenchidos para você.
+2. Toque em **Gerar chave no site oficial**, entre na sua conta e crie a
+   chave (ex.: nome `AGENTFLOW`).
+3. Copie a chave, volte ao AGENTFLOW, cole no campo **Chave de API** e
+   toque em **Salvar provedor**.
+4. Toque em **Testar** para confirmar que a chave funciona, **Ativar** para
+   usar esse perfil no chat e nas tarefas, e desmarque o provedor simulado.
+
 ### Para desenvolvedores
 
 ```bash

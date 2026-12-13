@@ -5,6 +5,22 @@ versionamento semântico a partir da primeira release.
 
 ## Não lançado
 
+## 0.9.3 — 2026-12-13
+
+- **Vários provedores de IA com várias chaves**: perfis múltiplos em
+  Configurações (Google Gemini, OpenAI, Anthropic Claude, OpenRouter,
+  Groq, Ollama local e personalizado — todos via API compatível com
+  OpenAI), cada chave somente no cofre do sistema operacional, com
+  ativar/editar/apagar e **teste real de conexão** (`GET /models`, com
+  reserva para chat de 1 token). Chat e planner usam o perfil ativo.
+- Passo a passo embutido de como gerar a chave de cada provedor, com
+  botão direto para a página oficial e aviso de segurança (colar a chave
+  só dentro do app). Indicador do provedor/modelo ativo no Chat,
+  Dashboard e sidebar.
+- Migração suave: a configuração antiga de provedor único vira o primeiro
+  perfil ativo e a chave é movida no cofre, sem ser perdida nem exposta.
+  Comandos antigos `get/save_provider_config` mantidos por compatibilidade.
+
 ## 0.9.2 — 2026-12-13
 
 - Reformulação visual completa da interface no padrão aprovado no Google

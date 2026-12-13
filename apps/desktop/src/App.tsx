@@ -18,7 +18,97 @@ interface FoundationStatus {
   coreReady: boolean;
 }
 
-interface ProviderConfigView { baseUrl: string; model: string; hasKey: boolean }
+interface ProviderProfileView {
+  id: string; name: string; provider: string; baseUrl: string;
+  model: string; active: boolean; hasKey: boolean;
+}
+interface ProviderPreset {
+  id: string; name: string; baseUrl: string; defaultModel: string;
+  keyUrl: string; requiresKey: boolean; steps: string[];
+}
+
+/* Provedores aceitos: todos pela API compatível com OpenAI (chat
+   completions). O passo a passo e o link são os oficiais de cada um. */
+const PROVIDER_PRESETS: ProviderPreset[] = [
+  {
+    id: "gemini", name: "Google Gemini",
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai/",
+    defaultModel: "gemini-2.5-flash",
+    keyUrl: "https://aistudio.google.com/apikey", requiresKey: true,
+    steps: [
+      "Toque em “Gerar chave” para abrir o Google AI Studio e entre com sua conta Google.",
+      "Toque em “Create API key” (Criar chave de API) e escolha ou crie um projeto.",
+      "Copie a chave gerada.",
+      "Volte aqui, cole a chave no campo acima e toque em Salvar. Depois use Testar.",
+    ],
+  },
+  {
+    id: "openai", name: "OpenAI",
+    baseUrl: "https://api.openai.com/v1", defaultModel: "gpt-4o-mini",
+    keyUrl: "https://platform.openai.com/api-keys", requiresKey: true,
+    steps: [
+      "Toque em “Gerar chave” para abrir a plataforma da OpenAI e entre na sua conta.",
+      "Toque em “Create new secret key”, dê um nome (ex.: AGENTFLOW) e confirme.",
+      "Copie a chave na hora — ela só aparece uma vez. É preciso ter créditos na conta.",
+      "Volte aqui, cole a chave no campo acima e toque em Salvar. Depois use Testar.",
+    ],
+  },
+  {
+    id: "anthropic", name: "Anthropic Claude",
+    baseUrl: "https://api.anthropic.com/v1/", defaultModel: "claude-sonnet-4-5",
+    keyUrl: "https://console.anthropic.com/settings/keys", requiresKey: true,
+    steps: [
+      "Toque em “Gerar chave” para abrir o Console da Anthropic e entre na sua conta.",
+      "Em “API Keys”, toque em “Create Key”, dê um nome (ex.: AGENTFLOW) e confirme.",
+      "Copie a chave gerada (é preciso ter créditos na conta).",
+      "Volte aqui, cole a chave no campo acima e toque em Salvar. Depois use Testar.",
+    ],
+  },
+  {
+    id: "openrouter", name: "OpenRouter",
+    baseUrl: "https://openrouter.ai/api/v1", defaultModel: "openai/gpt-4o-mini",
+    keyUrl: "https://openrouter.ai/keys", requiresKey: true,
+    steps: [
+      "Toque em “Gerar chave” para abrir o OpenRouter e entre na sua conta.",
+      "Toque em “Create Key”, dê um nome (ex.: AGENTFLOW) e confirme.",
+      "Copie a chave gerada. Com uma chave só você acessa vários modelos.",
+      "Volte aqui, cole a chave no campo acima e toque em Salvar. Depois use Testar.",
+    ],
+  },
+  {
+    id: "groq", name: "Groq",
+    baseUrl: "https://api.groq.com/openai/v1", defaultModel: "llama-3.3-70b-versatile",
+    keyUrl: "https://console.groq.com/keys", requiresKey: true,
+    steps: [
+      "Toque em “Gerar chave” para abrir o Console da Groq e entre na sua conta.",
+      "Toque em “Create API Key”, dê um nome (ex.: AGENTFLOW) e confirme.",
+      "Copie a chave gerada.",
+      "Volte aqui, cole a chave no campo acima e toque em Salvar. Depois use Testar.",
+    ],
+  },
+  {
+    id: "ollama", name: "Ollama (local)",
+    baseUrl: "http://localhost:11434/v1", defaultModel: "llama3.2",
+    keyUrl: "https://ollama.com/download", requiresKey: false,
+    steps: [
+      "Toque em “Baixar o Ollama”, instale no computador e abra o programa.",
+      "Baixe um modelo, por exemplo: ollama pull llama3.2",
+      "Aqui não precisa de chave: é o modelo rodando no seu próprio aparelho.",
+      "Salve o perfil e use Testar com o Ollama aberto.",
+    ],
+  },
+  {
+    id: "custom", name: "Personalizado",
+    baseUrl: "", defaultModel: "",
+    keyUrl: "", requiresKey: true,
+    steps: [
+      "Use qualquer serviço com API compatível com OpenAI (chat completions).",
+      "Gere a chave no painel do serviço escolhido e copie.",
+      "Preencha a URL base (terminando em /v1, em geral), o modelo e cole a chave.",
+      "Salve e use Testar para confirmar a conexão.",
+    ],
+  },
+];
 interface HomeConfigView { baseUrl: string; hasToken: boolean; version: string | null }
 interface PendingPlan {
   taskId: string; approvalId: string; objective: string;
@@ -130,10 +220,14 @@ export function App() {
     () => (typeof window !== "undefined" && window.innerWidth < 860 ? "chat" : "dashboard"),
   );
   const [load, setLoad] = useState<LoadState>({ kind: "loading" });
-  const [provider, setProvider] = useState<ProviderConfigView | null>(null);
-  const [baseUrl, setBaseUrl] = useState("https://api.openai.com/v1");
-  const [model, setModel] = useState("gpt-4o-mini");
+  const [profiles, setProfiles] = useState<ProviderProfileView[]>([]);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [presetId, setPresetId] = useState("gemini");
+  const [profileName, setProfileName] = useState("Google Gemini");
+  const [baseUrl, setBaseUrl] = useState(PROVIDER_PRESETS[0].baseUrl);
+  const [model, setModel] = useState(PROVIDER_PRESETS[0].defaultModel);
   const [apiKey, setApiKey] = useState("");
+  const [testResult, setTestResult] = useState<string | null>(null);
   const [objective, setObjective] = useState("Liste os arquivos desta pasta e resuma o que há nela");
   const [folder, setFolder] = useState("");
   const [simulated, setSimulated] = useState(true);
@@ -195,12 +289,53 @@ export function App() {
     finally { setBusy(false); }
   };
 
-  const saveProvider = () => run(async () => {
-    const saved = await invoke<ProviderConfigView>("save_provider_config", {
+  const preset = PROVIDER_PRESETS.find((p) => p.id === presetId) ?? PROVIDER_PRESETS[0];
+  const activeProfile = profiles.find((p) => p.active) ?? profiles[0] ?? null;
+
+  const choosePreset = (id: string) => {
+    const chosen = PROVIDER_PRESETS.find((p) => p.id === id) ?? PROVIDER_PRESETS[0];
+    setPresetId(chosen.id);
+    if (!editingId) setProfileName(chosen.name);
+    setBaseUrl(chosen.baseUrl);
+    setModel(chosen.defaultModel);
+  };
+
+  const newProfile = () => {
+    setEditingId(null); setApiKey(""); setTestResult(null);
+    choosePreset("gemini");
+  };
+
+  const editProfile = (profile: ProviderProfileView) => {
+    setEditingId(profile.id);
+    setPresetId(PROVIDER_PRESETS.some((p) => p.id === profile.provider) ? profile.provider : "custom");
+    setProfileName(profile.name);
+    setBaseUrl(profile.baseUrl);
+    setModel(profile.model);
+    setApiKey("");
+    setTestResult(null);
+  };
+
+  const saveProfile = () => run(async () => {
+    const saved = await invoke<ProviderProfileView[]>("save_provider_profile", {
+      id: editingId, name: profileName, provider: presetId,
       baseUrl, model, apiKey: apiKey || null,
     });
-    setProvider(saved); setApiKey("");
-    setNotice(saved.hasKey ? "Provedor salvo. Chave guardada no cofre do sistema." : "URL e modelo salvos (sem chave).");
+    setProfiles(saved); setApiKey("");
+    const current = saved.find((p) => p.id === editingId)
+      ?? saved[saved.length - 1];
+    if (current) setEditingId(current.id);
+    setNotice(apiKey
+      ? "Perfil salvo. A chave ficou no cofre do aparelho — agora toque em Testar."
+      : "Perfil salvo (chave anterior mantida, se havia).");
+  });
+
+  const testProfile = (profile: ProviderProfileView) => run(async () => {
+    setTestResult(`Testando ${profile.name}…`);
+    try {
+      setTestResult(await invoke<string>("test_provider_profile", { id: profile.id }));
+    } catch (error) {
+      setTestResult(error instanceof Error ? error.message : String(error));
+    }
   });
 
   const propose = () => run(async () => {
@@ -265,11 +400,13 @@ export function App() {
     invoke<FoundationStatus>("foundation_status")
       .then((status) => {
         if (!cancelled) setLoad({ kind: "ready", status });
-        return invoke<ProviderConfigView>("get_provider_config");
+        return invoke<ProviderProfileView[]>("list_provider_profiles");
       })
-      .then((config) => {
-        if (cancelled || !config) return;
-        setProvider(config); setBaseUrl(config.baseUrl); setModel(config.model);
+      .then((saved) => {
+        if (cancelled || !saved) return;
+        setProfiles(saved);
+        const active = saved.find((p) => p.active) ?? saved[0];
+        if (active) editProfile(active);
         void refreshPanels();
       })
       .catch((error: unknown) => {
@@ -433,8 +570,8 @@ export function App() {
         </button>
         <button className="summary-card" onClick={() => setScreen("settings")}>
           <span className="summary-label">Motor de IA <Icon d={ICONS.agents} size={16} /></span>
-          <strong>{simulated ? "Simulado" : model}</strong>
-          <span className="muted small">{provider?.hasKey ? "chave no cofre do sistema" : "sem chave guardada"}</span>
+          <strong>{simulated ? "Simulado" : activeProfile ? `${activeProfile.name} · ${activeProfile.model}` : "nenhum provedor"}</strong>
+          <span className="muted small">{activeProfile ? (activeProfile.hasKey ? "chave no cofre do aparelho" : "sem chave guardada") : "adicione um provedor em Configurações"}</span>
         </button>
       </section>
       {approvalCard}
@@ -492,6 +629,9 @@ export function App() {
             <span className={`dot ${coreReady ? "dot-on" : "dot-off"}`} />
             {load.kind === "ready" ? (coreReady ? "núcleo local pronto" : "núcleo indisponível")
               : load.kind === "browser" ? "modo navegador" : "consultando núcleo…"}
+            {load.kind === "ready" && (simulated
+              ? " · provedor simulado"
+              : activeProfile ? ` · ${activeProfile.name} · ${activeProfile.model}` : " · sem provedor de IA")}
           </span>
         </div>
         <button className="icon-btn" aria-label="Modo voz" onClick={() => setScreen("voice")}>
@@ -958,23 +1098,112 @@ export function App() {
         </div>
       </header>
       {browserNotice}{errorNotice}{noticeBar}
-      <section className="card" aria-label="Provedor de IA">
-        <h2>Provedor de IA</h2>
+      <section className="card" aria-label="Provedores de IA">
+        <div className="card-head">
+          <h2>Provedores de IA</h2>
+          <button className="btn btn-small" onClick={newProfile} disabled={busy}>+ Adicionar provedor</button>
+        </div>
         <p className="muted">
-          Qualquer API compatível com OpenAI (OpenAI, OpenRouter, Ollama local…).
-          A chave é sua e fica no cofre do sistema operacional — nunca no banco.
-          {provider?.hasKey ? " Chave já guardada no cofre." : " Nenhuma chave guardada ainda."}
+          Você pode guardar <strong>várias chaves</strong>, de provedores diferentes,
+          e escolher qual está ativa. Todos usam a API compatível com OpenAI.
+          Cada chave fica só no <strong>cofre do aparelho</strong> — nunca no banco,
+          nunca volta para esta tela.
         </p>
+        {profiles.length === 0 && (
+          <p className="muted">Nenhum provedor ainda. Escolha um abaixo, gere a chave no site oficial e cole aqui.</p>
+        )}
+        <ul className="provider-list">
+          {profiles.map((profile) => (
+            <li key={profile.id} className={`provider-item ${profile.active ? "provider-active" : ""}`}>
+              <div className="provider-main">
+                <strong>{profile.name}</strong>
+                {profile.active && <span className="chip chip-done">ativo</span>}
+                <span className="muted small">
+                  {(PROVIDER_PRESETS.find((p) => p.id === profile.provider)?.name ?? profile.provider)}
+                  {" · "}{profile.model}
+                  {" · "}{profile.hasKey ? "chave guardada" : profile.provider === "ollama" ? "sem chave (local)" : "sem chave"}
+                </span>
+              </div>
+              <div className="actions provider-actions">
+                {!profile.active && (
+                  <button className="btn btn-small" disabled={busy} onClick={() => run(async () => {
+                    setProfiles(await invoke("set_active_provider", { id: profile.id }));
+                    setNotice(`${profile.name} agora é o provedor ativo.`);
+                  })}>Ativar</button>
+                )}
+                <button className="btn btn-small" disabled={busy} onClick={() => testProfile(profile)}>Testar</button>
+                <button className="btn btn-small" disabled={busy} onClick={() => editProfile(profile)}>Editar</button>
+                <button className="btn btn-small btn-danger-ghost" disabled={busy} onClick={() => run(async () => {
+                  setProfiles(await invoke("delete_provider_profile", { id: profile.id }));
+                  if (editingId === profile.id) newProfile();
+                  setNotice(`${profile.name} apagado, incluindo a chave do cofre.`);
+                })}>Apagar</button>
+              </div>
+            </li>
+          ))}
+        </ul>
+        {testResult && <p className="test-result" role="status">{testResult}</p>}
+
+        <h3 className="form-title">{editingId ? "Editar provedor" : "Adicionar provedor"}</h3>
         <div className="form-grid">
-          <label>URL base<input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} /></label>
-          <label>Modelo<input value={model} onChange={(e) => setModel(e.target.value)} /></label>
-          <label>Chave de API<input type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder={provider?.hasKey ? "•••••••• (guardada)" : "cole a sua chave"} autoComplete="off" /></label>
+          <label>Provedor
+            <select value={presetId} onChange={(e) => choosePreset(e.target.value)}>
+              {PROVIDER_PRESETS.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+            </select>
+          </label>
+          <label>Nome do perfil<input value={profileName} onChange={(e) => setProfileName(e.target.value)} placeholder="Ex.: Minha chave Gemini" /></label>
+          <label>Modelo<input value={model} onChange={(e) => setModel(e.target.value)} placeholder={preset.defaultModel || "nome do modelo"} /></label>
+          <label>URL base<input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="https://…/v1" /></label>
+          {preset.requiresKey && (
+            <label>Chave de API
+              <input type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)}
+                placeholder={editingId && profiles.find((p) => p.id === editingId)?.hasKey
+                  ? "•••••••• (já guardada — deixe vazio para manter)"
+                  : "cole a sua chave aqui"}
+                autoComplete="off" />
+            </label>
+          )}
+        </div>
+
+        <div className="key-guide" aria-label={`Como gerar a chave: ${preset.name}`}>
+          <h4>Como gerar sua chave — {preset.name}</h4>
+          <ol>
+            {preset.steps.map((step) => <li key={step}>{step}</li>)}
+          </ol>
+          {preset.keyUrl && (
+            <a className="btn btn-primary key-link" href={preset.keyUrl} target="_blank" rel="noreferrer">
+              {preset.requiresKey ? `Gerar chave no site oficial` : "Baixar o Ollama"}
+            </a>
+          )}
+          <p className="muted small">
+            🔒 Segurança: cole a chave <strong>só dentro do AGENTFLOW</strong> — nunca
+            compartilhe em chat, e-mail ou print. Ela fica no cofre do aparelho e
+            só é enviada ao provedor que você escolheu. Se vazar, apague/revogue no
+            site do provedor e gere outra.
+          </p>
+        </div>
+
+        <div className="actions">
+          <button className="btn btn-primary" onClick={saveProfile} disabled={busy || !baseUrl.trim() || !model.trim()}>
+            {editingId ? "Salvar alterações" : "Salvar provedor"}
+          </button>
+          {editingId && (
+            <button className="btn" disabled={busy} onClick={() => {
+              const current = profiles.find((p) => p.id === editingId);
+              if (current) testProfile(current);
+            }}>Testar conexão</button>
+          )}
           <label className="check">
             <input type="checkbox" checked={simulated} onChange={(e) => setSimulated(e.target.checked)} />
             Usar provedor simulado (sem chave, para testar o fluxo)
           </label>
         </div>
-        <button className="btn btn-primary" onClick={saveProvider} disabled={busy}>Salvar provedor</button>
+        {simulated && (
+          <p className="muted small">
+            O simulado está ligado: chat e tarefas não usam sua chave real.
+            Desmarque acima para usar o provedor ativo.
+          </p>
+        )}
       </section>
       <section className="card" aria-label="Roadmap">
         <h2>Roadmap</h2>
@@ -1100,8 +1329,8 @@ export function App() {
         </nav>
         <div className="sidebar-foot">
           <span className="muted small">Motor de IA</span>
-          <strong>{simulated ? "Simulado" : model}</strong>
-          <span className="muted small">{provider?.hasKey ? "chave no cofre" : "sem chave guardada"}</span>
+          <strong>{simulated ? "Simulado" : activeProfile ? `${activeProfile.name} · ${activeProfile.model}` : "nenhum provedor"}</strong>
+          <span className="muted small">{activeProfile ? (activeProfile.hasKey ? "chave no cofre" : "sem chave guardada") : "sem provedor"}</span>
         </div>
       </aside>
 
