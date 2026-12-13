@@ -5,6 +5,23 @@ versionamento semântico a partir da primeira release.
 
 ## Não lançado
 
+## 0.9.5 — 2026-12-13
+
+- **Correção: a chave agora é guardada de verdade no Android.** O
+  backend do cofre do sistema (keyring) não persistia no Android: o
+  perfil salvava "sem chave" e o chat caía no simulado. Agora o app
+  tenta o cofre do SO com **leitura de volta** e, onde ele não
+  persiste, guarda o segredo **cifrado** (ChaCha20-Poly1305) no
+  armazenamento privado do aplicativo, também com leitura de volta.
+  Se não conseguir guardar, mostra erro claro — nunca salva "sem
+  chave" silenciosamente. Vale para chaves de IA e token do Home
+  Assistant; instalações antigas migram sem perder a chave.
+- **Globo de voz que se move com a fala**: a aba Voz mostra o globo em
+  gel grande de imediato e, ao tocar no microfone, ele **reage ao som
+  real** (nível do microfone via Web Audio), com botão parar e
+  estados ouvindo/falando. O APK passa a pedir a permissão de
+  microfone (`RECORD_AUDIO`) no manifesto Android.
+
 ## 0.9.4 — 2026-12-13
 
 - **Colar a chave configura tudo sozinho**: campo em destaque

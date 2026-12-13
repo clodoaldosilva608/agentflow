@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 
 /**
@@ -177,10 +177,15 @@ function speechRecognition(): SpeechRecognitionLike | null {
   return Ctor ? new Ctor() : null;
 }
 
+let speakingListener: ((speaking: boolean) => void) | null = null;
+
 function speak(text: string) {
   if (!("speechSynthesis" in window)) return;
   const utterance = new SpeechSynthesisUtterance(text);
   utterance.lang = "pt-BR";
+  utterance.onstart = () => speakingListener?.(true);
+  utterance.onend = () => speakingListener?.(false);
+  utterance.onerror = () => speakingListener?.(false);
   window.speechSynthesis.speak(utterance);
 }
 
@@ -257,6 +262,11 @@ export function App() {
   const [chatInput, setChatInput] = useState("");
   const [chatLog, setChatLog] = useState<{ role: string; text: string }[]>([]);
   const [listening, setListening] = useState(false);
+  const [speaking, setSpeaking] = useState(false);
+  const [micLive, setMicLive] = useState(false);
+  const orbRef = useRef<HTMLDivElement | null>(null);
+  const meterRef = useRef<{ stream: MediaStream; ctx: AudioContext; raf: number } | null>(null);
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const [speakReplies, setSpeakReplies] = useState(false);
   const [routines, setRoutines] = useState<{ id: string; name: string; objective: string; folder: string; schedule: string; enabled: boolean }[]>([]);
   const [routineName, setRoutineName] = useState("");
@@ -439,25 +449,99 @@ export function App() {
     if (speakReplies) speak(reply);
   });
 
-  const listen = (target: "chat" | "objective") => {
+  const stopMeter = () => {
+    const meter = meterRef.current;
+    if (!meter) return;
+    cancelAnimationFrame(meter.raf);
+    meter.stream.getTracks().forEach((track) => track.stop());
+    void meter.ctx.close().catch(() => undefined);
+    meterRef.current = null;
+    setMicLive(false);
+    orbRef.current?.style.setProperty("--level", "0");
+  };
+
+  /** Medidor real do microfone: RMS via Web Audio anima o globo. */
+  const startMeter = async (): Promise<boolean> => {
+    try {
+      if (!navigator.mediaDevices?.getUserMedia) return false;
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const ctx = new AudioContext();
+      const source = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 512;
+      source.connect(analyser);
+      const data = new Uint8Array(analyser.fftSize);
+      const tick = () => {
+        analyser.getByteTimeDomainData(data);
+        let sum = 0;
+        for (const value of data) {
+          const centered = (value - 128) / 128;
+          sum += centered * centered;
+        }
+        const rms = Math.sqrt(sum / data.length);
+        const level = Math.min(1, rms * 4);
+        orbRef.current?.style.setProperty("--level", level.toFixed(3));
+        if (meterRef.current) meterRef.current.raf = requestAnimationFrame(tick);
+      };
+      meterRef.current = { stream, ctx, raf: requestAnimationFrame(tick) };
+      setMicLive(true);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const stopListening = () => {
+    recognitionRef.current?.stop();
+    recognitionRef.current = null;
+    stopMeter();
+    setListening(false);
+  };
+
+  const listen = async (target: "chat" | "objective") => {
     const recognition = speechRecognition();
-    if (!recognition) {
-      setNotice("Reconhecimento de voz não é suportado neste ambiente. Use o texto ou um navegador/desktop compatível.");
+    const meterOk = await startMeter();
+    if (!recognition && !meterOk) {
+      setNotice("Microfone/reconhecimento de voz não disponíveis neste aparelho ou permissão negada. Verifique a permissão de microfone do AGENTFLOW nas configurações do Android, ou use o texto.");
       return;
     }
+    setListening(true);
+    if (!recognition) {
+      // Globo reage ao som real, mas sem transcrição neste WebView:
+      // aviso honesto, sem fingir que entendeu.
+      setNotice("O globo está reagindo à sua voz, mas este aparelho não transcreve fala no app. Toque em Parar e digite a mensagem no Chat.");
+      return;
+    }
+    recognitionRef.current = recognition;
     recognition.lang = "pt-BR";
     recognition.interimResults = false;
     recognition.continuous = false;
-    setListening(true);
     recognition.onresult = (event) => {
       const transcript = event.results[0][0].transcript;
       if (target === "chat") void sendChat(transcript);
       else setObjective(transcript);
     };
-    recognition.onerror = () => { setListening(false); setNotice("Não consegui ouvir. Verifique o microfone e tente de novo."); };
-    recognition.onend = () => setListening(false);
+    recognition.onerror = () => {
+      stopMeter();
+      setListening(false);
+      setNotice("Não consegui ouvir. Verifique a permissão de microfone e tente de novo.");
+    };
+    recognition.onend = () => {
+      stopMeter();
+      setListening(false);
+    };
     recognition.start();
   };
+
+  useEffect(() => {
+    speakingListener = setSpeaking;
+    return () => { speakingListener = null; };
+  }, []);
+
+  useEffect(() => {
+    if (screen !== "voice") stopListening();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [screen]);
 
   useEffect(() => {
     let cancelled = false;
@@ -590,7 +674,7 @@ export function App() {
             <button className="btn btn-primary" onClick={propose} disabled={busy || !folder.trim()}>
               Pedir proposta ao agente
             </button>
-            <button className="btn" disabled={busy || listening} onClick={() => listen("objective")}>
+            <button className="btn" disabled={busy || listening} onClick={() => void listen("objective")}>
               <Icon d={ICONS.mic} size={18} /> {listening ? "Ouvindo…" : "Ditar objetivo"}
             </button>
           </div>
@@ -741,7 +825,7 @@ export function App() {
           </button>
         ) : (
           <button className={`send-btn ${listening ? "send-btn-live" : ""}`} aria-label="Falar"
-            disabled={busy || listening} onClick={() => listen("chat")}>
+            disabled={busy || listening} onClick={() => void listen("chat")}>
             <Icon d={ICONS.voice} size={20} />
           </button>
         )}
@@ -762,7 +846,7 @@ export function App() {
         </span>
         <button className="voice-close" aria-label="Fechar modo voz" onClick={() => setScreen("chat")}>✕</button>
       </header>
-      <div className={`orb-wrap ${listening ? "orb-live" : ""}`} aria-hidden="true">
+      <div ref={orbRef} className={`orb-wrap ${listening ? "orb-live" : ""} ${speaking ? "orb-speaking" : ""} ${micLive ? "orb-meter" : ""}`} aria-hidden="true">
         <div className="orb" />
       </div>
       <div className="voice-bars" aria-hidden="true">
@@ -771,7 +855,8 @@ export function App() {
         ))}
       </div>
       <p className="voice-transcript" aria-live="polite">
-        {listening ? "Ouvindo… fale agora."
+        {listening ? (micLive ? "Ouvindo… o globo reage à sua voz." : "Ouvindo… fale agora.")
+          : speaking ? "Falando…"
           : lastUser ? `“${lastUser.text}”`
           : "Toque no microfone e fale com o AGENTFLOW."}
       </p>
@@ -779,11 +864,18 @@ export function App() {
       {plan && <p className="voice-pill">Proposta aguardando sua aprovação</p>}
       {noticeBar}
       <div className="voice-actions">
-        <button className={`voice-mic ${listening ? "voice-mic-live" : ""}`}
-          disabled={busy || listening} onClick={() => listen("chat")}
-          aria-label="Falar com o AGENTFLOW">
-          <Icon d={ICONS.mic} size={26} />
-        </button>
+        {listening ? (
+          <button className="voice-mic voice-mic-live" onClick={stopListening}
+            aria-label="Parar de ouvir">
+            <span className="voice-stop" aria-hidden="true" />
+          </button>
+        ) : (
+          <button className="voice-mic"
+            disabled={busy} onClick={() => void listen("chat")}
+            aria-label="Falar com o AGENTFLOW">
+            <Icon d={ICONS.mic} size={26} />
+          </button>
+        )}
         <label className="check check-dark">
           <input type="checkbox" checked={speakReplies} onChange={(e) => setSpeakReplies(e.target.checked)} />
           Ouvir respostas
@@ -793,8 +885,9 @@ export function App() {
         )}
       </div>
       <p className="voice-note">
-        Voz por botão: reconhecimento e síntese do aparelho. Ações que mudam
-        estado sempre pedem sua aprovação na tela — voz sozinha não autoriza.
+        Toque no microfone e fale: o globo se move com o som da sua voz.
+        Ações que mudam estado sempre pedem sua aprovação na tela — voz
+        sozinha não autoriza.
       </p>
     </div>
   );

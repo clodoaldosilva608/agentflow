@@ -42,6 +42,24 @@ jobs:
         run: |
           export NDK_HOME="$ANDROID_HOME/ndk/26.1.10909125"
           npx tauri android init --ci --verbose
+      - name: Permissão de microfone no AndroidManifest gerado
+        working-directory: apps/desktop
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          manifests = list(pathlib.Path("src-tauri/gen/android").rglob("AndroidManifest.xml"))
+          main = [m for m in manifests if "src/main" in str(m)]
+          assert main, f"AndroidManifest.xml principal não encontrado: {manifests}"
+          path = main[0]
+          text = path.read_text()
+          for permission in ("android.permission.RECORD_AUDIO", "android.permission.MODIFY_AUDIO_SETTINGS"):
+              if permission not in text:
+                  tag = f'    <uses-permission android:name="{permission}" />\n'
+                  text = text.replace("</manifest>", tag + "</manifest>", 1) if "</manifest>" in text else text + tag
+          path.write_text(text)
+          assert "android.permission.RECORD_AUDIO" in path.read_text()
+          print("RECORD_AUDIO garantido em", path)
+          PY
       - name: Compilar APK debug
         working-directory: apps/desktop
         run: |

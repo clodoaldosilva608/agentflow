@@ -1,0 +1,16 @@
+[package]
+name = "agentflow-secret-store"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Armazenamento local cifrado de segredos do AGENTFLOW (fallback quando o cofre do SO não persiste, ex.: Android)"
+
+[dependencies]
+chacha20poly1305 = "0.10"
+rand_core.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
