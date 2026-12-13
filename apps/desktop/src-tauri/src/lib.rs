@@ -697,12 +697,12 @@ fn poll_remote_commands(
                 Err(error) => {
                     let _ = core.record_audit(&agentflow_shared_contracts::AuditEvent {
                         id: uuid::Uuid::new_v4(),
+                        occurred_at: chrono::Utc::now(),
                         actor: command.device_id.clone(),
-                        tool_id: command.tool_id.clone(),
+                        action: command.tool_id.clone(),
                         resource: "remoto".to_owned(),
                         decision: "deny".to_owned(),
                         outcome: error.to_string(),
-                        created_at: chrono::Utc::now(),
                     });
                 }
             }
