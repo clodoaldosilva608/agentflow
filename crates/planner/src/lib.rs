@@ -38,6 +38,10 @@ pub enum PlannerError {
     NoPendingProposal,
     #[error("Kill Switch ligado: propostas e execuções estão bloqueadas")]
     KillSwitchOn,
+    #[error("casa inteligente: {0}")]
+    Home(#[from] agentflow_smart_home::HomeError),
+    #[error("Home Assistant não configurado")]
+    HomeNotConfigured,
 }
 
 /// Proposta aguardando decisão do usuário (ou já permitida pela política).
@@ -74,6 +78,7 @@ struct Pending {
 pub struct Planner {
     registry: ToolRegistry,
     pending: Option<Pending>,
+    home: Option<agentflow_smart_home::HomeAssistantClient>,
 }
 
 impl Default for Planner {
@@ -91,12 +96,14 @@ impl Planner {
     #[must_use]
     pub fn new() -> Self {
         let mut registry = ToolRegistry::new();
-        for manifest in [
+        let mut manifests = vec![
             agentflow_tool_runtime::files_list_manifest(),
             agentflow_tool_runtime::files_read_manifest(),
             agentflow_tool_runtime::files_write_manifest(),
             agentflow_tool_runtime::system_info_manifest(),
-        ] {
+        ];
+        manifests.extend(agentflow_smart_home::home_manifests());
+        for manifest in manifests {
             registry
                 .register(manifest)
                 .expect("manifesto interno válido");
@@ -104,6 +111,133 @@ impl Planner {
         Self {
             registry,
             pending: None,
+            home: None,
+        }
+    }
+
+    /// Conecta o cliente do Home Assistant (token vindo do cofre do SO).
+    pub fn set_home(&mut self, client: agentflow_smart_home::HomeAssistantClient) {
+        self.home = Some(client);
+    }
+
+    /// Proposta direta de uma ação conhecida (ex.: botão na tela da casa),
+    /// passando pela mesma política e aprovação das propostas do modelo.
+    ///
+    /// # Errors
+    /// Kill Switch, ferramenta desconhecida ou núcleo.
+    pub fn propose_action(
+        &mut self,
+        core: &AgentCore,
+        objective: &str,
+        tool_id: &str,
+        parameters: serde_json::Value,
+        resource: &str,
+    ) -> Result<PendingPlan, PlannerError> {
+        if core.kill_switch_on()? {
+            return Err(PlannerError::KillSwitchOn);
+        }
+        let manifest = self.registry.get(tool_id)?.clone();
+        let proposal = ActionProposal {
+            id: Uuid::new_v4(),
+            tool_id: tool_id.to_owned(),
+            resource: resource.to_owned(),
+            summary: format!("{} em {}", manifest.description, resource),
+            parameters,
+            requested_by: Requester::User,
+        };
+        let grants = core.list_grants()?;
+        let decision = agentflow_policy_engine::evaluate(
+            &proposal,
+            &manifest,
+            &grants,
+            AutonomyLevel::Assisted,
+            Utc::now(),
+        );
+        let decision_label = match &decision {
+            PolicyDecision::Allow { .. } => "allow".to_owned(),
+            PolicyDecision::RequireApproval { reason } => {
+                format!("require_approval: {reason}")
+            }
+            PolicyDecision::Deny { reason } => format!("deny: {reason}"),
+        };
+        let task_id = core.create_task(objective)?;
+        let approval = ApprovalRequest {
+            id: Uuid::new_v4(),
+            proposal: proposal.clone(),
+            consequence: consequence_for(tool_id, resource),
+            expires_at: Utc::now() + Duration::minutes(15),
+        };
+        core.create_approval(&approval)?;
+        core.transition_task(task_id, TaskState::AwaitingApproval)?;
+        core.record_audit(&audit(
+            "user",
+            tool_id,
+            resource,
+            &decision_label,
+            "pending_approval",
+        ))?;
+        let plan = PendingPlan {
+            task_id,
+            approval_id: approval.id,
+            objective: objective.to_owned(),
+            assistant_text: None,
+            tool_id: tool_id.to_owned(),
+            resource: resource.to_owned(),
+            consequence: approval.consequence.clone(),
+            decision: decision_label,
+        };
+        self.pending = Some(Pending {
+            plan: plan.clone(),
+            proposal,
+            granted_resource: resource.to_owned(),
+        });
+        Ok(plan)
+    }
+
+    fn execute_pending(&self, pending: &Pending) -> Result<serde_json::Value, PlannerError> {
+        use agentflow_smart_home::{HOME_LIST_ID, HOME_SCENE_ID, HOME_SET_ID};
+        match pending.proposal.tool_id.as_str() {
+            HOME_LIST_ID => {
+                let home = self.home.as_ref().ok_or(PlannerError::HomeNotConfigured)?;
+                Ok(serde_json::json!({ "devices": home.list_devices()? }))
+            }
+            HOME_SET_ID => {
+                let home = self.home.as_ref().ok_or(PlannerError::HomeNotConfigured)?;
+                let entity = pending
+                    .proposal
+                    .parameters
+                    .get("entity_id")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or(&pending.proposal.resource);
+                let on = pending
+                    .proposal
+                    .parameters
+                    .get("on")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(true);
+                let device = home.set_state(entity, on)?;
+                Ok(serde_json::json!({
+                    "entityId": device.entity_id,
+                    "state": device.state,
+                    "verified": true
+                }))
+            }
+            HOME_SCENE_ID => {
+                let home = self.home.as_ref().ok_or(PlannerError::HomeNotConfigured)?;
+                let entity = pending
+                    .proposal
+                    .parameters
+                    .get("entity_id")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or(&pending.proposal.resource);
+                home.activate_scene(entity)?;
+                Ok(serde_json::json!({ "entityId": entity, "activated": true }))
+            }
+            _ => Ok(agentflow_tool_runtime::execute(
+                &pending.proposal.tool_id,
+                &pending.proposal.parameters,
+                &pending.granted_resource,
+            )?),
         }
     }
 
@@ -284,11 +418,7 @@ impl Planner {
             "approved",
             "executing",
         ))?;
-        match agentflow_tool_runtime::execute(
-            &pending.proposal.tool_id,
-            &pending.proposal.parameters,
-            &pending.granted_resource,
-        ) {
+        match self.execute_pending(&pending) {
             Ok(mut result) => {
                 // Leitura de arquivo ganha resumo do modelo, com o conteúdo
                 // delimitado como dado (anti prompt-injection).
@@ -335,7 +465,7 @@ impl Planner {
                     "allow",
                     &format!("failed: {error}"),
                 ))?;
-                Err(error.into())
+                Err(error)
             }
         }
     }
@@ -405,6 +535,15 @@ fn consequence_for(tool_id: &str, resource: &str) -> String {
         agentflow_tool_runtime::FILES_READ_ID => format!(
             "Ler (somente leitura) o arquivo {resource} e resumir. Nada será alterado."
         ),
+        agentflow_smart_home::HOME_SET_ID => format!(
+            "Alterar o estado de {resource} no Home Assistant e confirmar o estado real.              Fechaduras e alarmes não são controlados nesta fase."
+        ),
+        agentflow_smart_home::HOME_SCENE_ID => {
+            format!("Ativar a cena {resource} no Home Assistant.")
+        }
+        agentflow_smart_home::HOME_LIST_ID => {
+            "Listar dispositivos da casa e seus estados reais (somente leitura).".to_owned()
+        }
         agentflow_tool_runtime::SYSTEM_INFO_ID => {
             "Consultar sistema operacional e arquitetura do dispositivo.".to_owned()
         }

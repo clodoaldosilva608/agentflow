@@ -5,6 +5,20 @@ versionamento semântico a partir da primeira release.
 
 ## Não lançado
 
+## 0.3.0 — 2026-12-13
+
+### Fase 6 — Casa inteligente local (Home Assistant)
+
+- Cliente Home Assistant (REST local) com token do usuário no cofre do
+  sistema: testar conexão, listar dispositivos com estado real, ligar e
+  desligar luzes/interruptores/ventiladores e ativar cenas.
+- Estado real confirmado após cada comando: sucesso só é declarado quando a
+  entidade relida confere; dispositivo indisponível falha com clareza.
+- Ações da casa passam pela mesma política e aprovação das demais
+  ferramentas, com auditoria.
+- Fechaduras, alarmes e portões recusados nesta fase: entram como ações
+  críticas com confirmação reforçada na Fase 7.
+
 ## 0.2.0 — 2026-12-13
 
 ### Fase 5 — Assistente e organização de releases

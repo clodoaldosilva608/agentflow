@@ -10,7 +10,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "agentflow-agent-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "agentflow-shared-contracts",
  "chrono",
@@ -22,7 +22,7 @@ dependencies = [
 
 [[package]]
 name = "agentflow-ai-provider"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -32,12 +32,13 @@ dependencies = [
 
 [[package]]
 name = "agentflow-planner"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "agentflow-agent-core",
  "agentflow-ai-provider",
  "agentflow-policy-engine",
  "agentflow-shared-contracts",
+ "agentflow-smart-home",
  "agentflow-tool-registry",
  "agentflow-tool-runtime",
  "chrono",
@@ -49,7 +50,7 @@ dependencies = [
 
 [[package]]
 name = "agentflow-policy-engine"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "agentflow-shared-contracts",
  "chrono",
@@ -59,7 +60,7 @@ dependencies = [
 
 [[package]]
 name = "agentflow-shared-contracts"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "serde",
@@ -68,8 +69,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "agentflow-smart-home"
+version = "0.3.0"
+dependencies = [
+ "agentflow-shared-contracts",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "ureq",
+]
+
+[[package]]
 name = "agentflow-tool-registry"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "agentflow-shared-contracts",
  "serde_json",
@@ -78,7 +90,7 @@ dependencies = [
 
 [[package]]
 name = "agentflow-tool-runtime"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "agentflow-shared-contracts",
  "serde",

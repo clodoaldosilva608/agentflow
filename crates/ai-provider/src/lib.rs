@@ -208,6 +208,7 @@ fn parse_chat_response(body: &serde_json::Value) -> Result<ChatResponse, Provide
 pub struct MockProvider;
 
 impl AiProvider for MockProvider {
+    #[allow(clippy::too_many_lines)] // provedor simulado: regras simples e lineares
     fn chat(
         &self,
         messages: &[ChatMessage],
@@ -279,6 +280,27 @@ impl AiProvider for MockProvider {
                 tool_calls: vec![ToolCall {
                     name: "files.read_text".to_owned(),
                     arguments: serde_json::json!({ "path": file }),
+                }],
+            });
+        }
+        let entity = extract("entidade:");
+        if (lower.contains("ligue")
+            || lower.contains("desligue")
+            || lower.contains("acenda")
+            || lower.contains("apague"))
+            && has_tool("home.set_state")
+            && entity.is_some()
+        {
+            let entity = entity.unwrap_or_default();
+            let on = !(lower.contains("desligue") || lower.contains("apague"));
+            return Ok(ChatResponse {
+                text: Some(format!(
+                    "Vou {} {entity} e confirmar o estado real, para você aprovar.",
+                    if on { "ligar" } else { "desligar" }
+                )),
+                tool_calls: vec![ToolCall {
+                    name: "home.set_state".to_owned(),
+                    arguments: serde_json::json!({ "entity_id": entity, "on": on }),
                 }],
             });
         }
