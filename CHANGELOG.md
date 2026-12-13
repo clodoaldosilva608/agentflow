@@ -5,6 +5,19 @@ versionamento semântico a partir da primeira release.
 
 ## Não lançado
 
+### Fase 1 — Fundação (em andamento)
+
+- Licença Apache-2.0 publicada (`LICENSE` + `NOTICE`), após aprovação da Fase 0.
+- Monorepo: workspace Rust (`shared-contracts`, `policy-engine`,
+  `tool-registry`, `agent-core`), app desktop Tauri 2 + React/TypeScript e
+  pacote de design system com tokens.
+- SQLite local com migração versionada 0001, perfil local sem conta, máquina
+  de estados de tarefas e auditoria, com testes automatizados.
+- Policy Engine com regras de autonomia, concessão, revogação e confirmação
+  obrigatória para ações críticas e de origem externa.
+- CI: Rust (fmt, clippy, testes), frontend (typecheck e build) e
+  `cargo check` do Tauri; Dependabot semanal.
+
 ### Adicionado
 
 - Fase 0 — Auditoria e Planejamento: requisitos, arquitetura com diagramas,

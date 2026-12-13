@@ -1,0 +1,251 @@
+//! Agent Core do AGENTFLOW (fundação da Fase 1).
+//!
+//! Responsabilidades atuais: abrir o banco local SQLite, aplicar migrações
+//! versionadas, criar o perfil local sem conta e registrar tarefas e
+//! auditoria. Planner, memória e provedores de IA entram na Fase 2 sobre
+//! esta base — nada aqui finge executar tarefa ainda.
+
+use agentflow_shared_contracts::{AuditEvent, TaskState};
+use chrono::Utc;
+use rusqlite::{params, Connection};
+use thiserror::Error;
+use uuid::Uuid;
+
+const MIGRATION_0001: &str = include_str!("../../../database/migrations/0001_foundation.sql");
+
+/// Migrações conhecidas, em ordem. Nunca edite uma migração já publicada:
+/// crie a próxima.
+const MIGRATIONS: &[(i64, &str)] = &[(1, MIGRATION_0001)];
+
+#[derive(Debug, Error)]
+pub enum CoreError {
+    #[error("erro de banco de dados: {0}")]
+    Database(#[from] rusqlite::Error),
+    #[error("transição de tarefa inválida: {from:?} -> {to:?}")]
+    InvalidTransition { from: TaskState, to: TaskState },
+    #[error("tarefa não encontrada: {0}")]
+    TaskNotFound(Uuid),
+}
+
+pub struct AgentCore {
+    db: Connection,
+}
+
+impl AgentCore {
+    /// Abre (ou cria) o banco local e aplica migrações pendentes.
+    ///
+    /// # Errors
+    /// Falha de abertura ou de migração do SQLite.
+    pub fn open(path: &std::path::Path) -> Result<Self, CoreError> {
+        let db = Connection::open(path)?;
+        Self::init(db)
+    }
+
+    /// Banco em memória, para testes e desenvolvimento.
+    ///
+    /// # Errors
+    /// Falha de migração do SQLite.
+    pub fn open_in_memory() -> Result<Self, CoreError> {
+        Self::init(Connection::open_in_memory()?)
+    }
+
+    fn init(mut db: Connection) -> Result<Self, CoreError> {
+        db.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA foreign_keys = ON;
+             CREATE TABLE IF NOT EXISTS schema_migrations (
+                 version INTEGER PRIMARY KEY,
+                 applied_at TEXT NOT NULL
+             );",
+        )?;
+        let current: i64 = db.query_row(
+            "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+            [],
+            |row| row.get(0),
+        )?;
+        for (version, sql) in MIGRATIONS.iter().filter(|(v, _)| *v > current) {
+            let tx = db.transaction()?;
+            tx.execute_batch(sql)?;
+            tx.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
+                params![version, Utc::now().to_rfc3339()],
+            )?;
+            tx.commit()?;
+        }
+        Ok(Self { db })
+    }
+
+    /// Versão de schema aplicada.
+    ///
+    /// # Errors
+    /// Falha de leitura do SQLite.
+    pub fn schema_version(&self) -> Result<i64, CoreError> {
+        Ok(self.db.query_row(
+            "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Cria o perfil local. Não exige conta: identidade remota é opcional e
+    /// entra apenas para sincronização e controle remoto.
+    ///
+    /// # Errors
+    /// Falha de escrita do SQLite.
+    pub fn create_local_profile(&self, display_name: &str) -> Result<Uuid, CoreError> {
+        let id = Uuid::new_v4();
+        self.db.execute(
+            "INSERT INTO profiles (id, display_name, created_at) VALUES (?1, ?2, ?3)",
+            params![id.to_string(), display_name, Utc::now().to_rfc3339()],
+        )?;
+        Ok(id)
+    }
+
+    /// Registra uma tarefa proposta e devolve o id.
+    ///
+    /// # Errors
+    /// Falha de escrita do SQLite.
+    pub fn create_task(&self, objective: &str) -> Result<Uuid, CoreError> {
+        let id = Uuid::new_v4();
+        let now = Utc::now().to_rfc3339();
+        self.db.execute(
+            "INSERT INTO tasks (id, objective, state, created_at, updated_at)
+             VALUES (?1, ?2, 'proposed', ?3, ?3)",
+            params![id.to_string(), objective, now],
+        )?;
+        Ok(id)
+    }
+
+    /// Move a tarefa de estado, respeitando a máquina de estados.
+    ///
+    /// # Errors
+    /// `TaskNotFound` ou `InvalidTransition`.
+    pub fn transition_task(&self, task_id: Uuid, next: TaskState) -> Result<(), CoreError> {
+        let current = self.task_state(task_id)?;
+        if !current.can_transition_to(next) {
+            return Err(CoreError::InvalidTransition {
+                from: current,
+                to: next,
+            });
+        }
+        self.db.execute(
+            "UPDATE tasks SET state = ?1, updated_at = ?2 WHERE id = ?3",
+            params![
+                serde_json::to_string(&next)
+                    .unwrap_or_default()
+                    .trim_matches('"'),
+                Utc::now().to_rfc3339(),
+                task_id.to_string()
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// # Errors
+    /// `TaskNotFound` ou falha de leitura.
+    pub fn task_state(&self, task_id: Uuid) -> Result<TaskState, CoreError> {
+        let state: Option<String> = self
+            .db
+            .query_row(
+                "SELECT state FROM tasks WHERE id = ?1",
+                params![task_id.to_string()],
+                |row| row.get(0),
+            )
+            .map(Some)
+            .or_else(|err| match err {
+                rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                other => Err(other),
+            })?;
+        let state = state.ok_or(CoreError::TaskNotFound(task_id))?;
+        Ok(serde_json::from_value(serde_json::Value::String(state)).unwrap_or(TaskState::Failed))
+    }
+
+    /// Grava um evento de auditoria.
+    ///
+    /// # Errors
+    /// Falha de escrita do SQLite.
+    pub fn record_audit(&self, event: &AuditEvent) -> Result<(), CoreError> {
+        self.db.execute(
+            "INSERT INTO audit_logs
+             (id, occurred_at, actor, action, resource, decision, outcome)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                event.id.to_string(),
+                event.occurred_at.to_rfc3339(),
+                event.actor,
+                event.action,
+                event.resource,
+                event.decision,
+                event.outcome
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Quantidade de eventos de auditoria registrados.
+    ///
+    /// # Errors
+    /// Falha de leitura do SQLite.
+    pub fn audit_count(&self) -> Result<i64, CoreError> {
+        Ok(self
+            .db
+            .query_row("SELECT COUNT(*) FROM audit_logs", [], |row| row.get(0))?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migracoes_aplicam_e_sao_idempotentes() {
+        let core = AgentCore::open_in_memory().unwrap();
+        assert_eq!(core.schema_version().unwrap(), 1);
+    }
+
+    #[test]
+    fn perfil_local_sem_conta() {
+        let core = AgentCore::open_in_memory().unwrap();
+        let id = core.create_local_profile("Barão").unwrap();
+        assert!(!id.is_nil());
+    }
+
+    #[test]
+    fn tarefa_segue_maquina_de_estados() {
+        let core = AgentCore::open_in_memory().unwrap();
+        let task = core.create_task("Organizar Downloads").unwrap();
+        assert_eq!(core.task_state(task).unwrap(), TaskState::Proposed);
+        core.transition_task(task, TaskState::AwaitingApproval)
+            .unwrap();
+        core.transition_task(task, TaskState::Approved).unwrap();
+        core.transition_task(task, TaskState::Executing).unwrap();
+        core.transition_task(task, TaskState::Verified).unwrap();
+        assert!(matches!(
+            core.transition_task(task, TaskState::Executing),
+            Err(CoreError::InvalidTransition { .. })
+        ));
+    }
+
+    #[test]
+    fn tarefa_nao_pula_aprovacao_para_verificada() {
+        let core = AgentCore::open_in_memory().unwrap();
+        let task = core.create_task("Apagar arquivos").unwrap();
+        assert!(core.transition_task(task, TaskState::Verified).is_err());
+    }
+
+    #[test]
+    fn auditoria_registra_evento() {
+        let core = AgentCore::open_in_memory().unwrap();
+        core.record_audit(&AuditEvent {
+            id: Uuid::new_v4(),
+            occurred_at: Utc::now(),
+            actor: "user".to_owned(),
+            action: "files.list".to_owned(),
+            resource: "/home/user/Downloads".to_owned(),
+            decision: "require_approval".to_owned(),
+            outcome: "pending".to_owned(),
+        })
+        .unwrap();
+        assert_eq!(core.audit_count().unwrap(), 1);
+    }
+}

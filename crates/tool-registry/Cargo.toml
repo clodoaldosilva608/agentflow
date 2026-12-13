@@ -1,0 +1,18 @@
+[package]
+name = "agentflow-tool-registry"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Registro de ferramentas do AGENTFLOW: somente ferramentas com manifesto válido podem ser propostas"
+
+[dependencies]
+agentflow-shared-contracts.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

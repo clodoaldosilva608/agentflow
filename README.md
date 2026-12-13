@@ -21,25 +21,26 @@ visão completa combina:
 
 ## Status atual — leia antes de qualquer coisa
 
-> **Fase atual: FASE 0 — Auditoria e Planejamento (concluída, aguardando aprovação).**
-> Ainda **não existe aplicação instalável**. Nenhuma funcionalidade descrita
-> neste repositório está implementada ou testada, salvo indicação explícita em
-> contrário. As imagens em `docs/design/concepts/` são **conceitos visuais**
+> **Fase atual: FASE 1 — Fundação (em andamento).** A Fase 0 foi aprovada pelo
+> mantenedor em 2026-12-13, com licença **Apache-2.0**. Ainda **não existe
+> aplicação instalável para usuários finais**: o que existe é a fundação
+> verificável (núcleo Rust, contratos, policy engine, SQLite e tela inicial
+> desktop). As imagens em `docs/design/concepts/` são **conceitos visuais**
 > gerados no Google Stitch, com dados fictícios — não são capturas de um
 > produto funcionando.
 
 | Item | Estado |
 | --- | --- |
 | Visão, requisitos e diretrizes | Definidos |
-| Auditoria e arquitetura (Fase 0) | Concluída, aguardando aprovação |
+| Auditoria e arquitetura (Fase 0) | Concluída e aprovada em 2026-12-13 |
 | Design system e telas conceituais | 24 telas no Google Stitch, exportadas e inventariadas |
-| Código da aplicação | Não iniciado (Fase 1) |
-| Licença open-source | Em decisão — ver `docs/phase-0/10-licenca-decisao.md` |
+| Código da aplicação | Fundação da Fase 1: crates Rust, SQLite, UI desktop base |
+| Licença open-source | Apache-2.0 (ver `LICENSE` e `NOTICE`) |
 | Releases | Nenhuma |
 
-Enquanto o arquivo `LICENSE` não for publicado, o conteúdo deste repositório
-não está liberado para reutilização por terceiros, apesar da intenção
-open-source do projeto. A decisão de licença faz parte da aprovação da Fase 0.
+O código é licenciado sob a Apache License 2.0. A licença não concede
+direitos sobre a marca AGENTFLOW. Contribuições seguem DCO
+(`git commit -s`), conforme o guia de contribuição.
 
 ## Princípios inegociáveis
 
@@ -86,9 +87,18 @@ capacidade de automação; iOS e Android têm sandboxes que limitam o controle d
 outros aplicativos. Ver a matriz em
 [`docs/phase-0/03-matrizes.md`](docs/phase-0/03-matrizes.md).
 
-Stack-base proposta (a confirmar na Fase 1): Tauri 2, Rust, React +
-TypeScript, Kotlin (Android), Swift (Apple), SQLite local e serviços remotos
-opcionais.
+Stack-base adotada (ADR-001): Tauri 2, Rust, React + TypeScript, Kotlin
+(Android), Swift (Apple), SQLite local e serviços remotos opcionais.
+
+## Desenvolvimento
+
+Pré-requisitos e comandos em
+[`docs/development/setup.md`](docs/development/setup.md). Resumo:
+
+```bash
+cargo test --workspace        # núcleo Rust
+npm ci && npm run build:desktop
+```
 
 ## Como acompanhar e contribuir
 

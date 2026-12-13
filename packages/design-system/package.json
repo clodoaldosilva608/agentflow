@@ -1,0 +1,1 @@
+{"devDependencies":{"typescript":"^5.7.0"},"exports":{".":"./src/index.ts","./tokens.css":"./src/tokens.css"},"license":"Apache-2.0","main":"src/index.ts","name":"@agentflow/design-system","private":true,"scripts":{"typecheck":"tsc --noEmit"},"type":"module","version":"0.1.0"}
