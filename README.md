@@ -105,9 +105,16 @@ compatível com OpenAI (*chat completions*). Cada chave fica somente no
 **cofre do aparelho** — nunca no banco, nunca compartilhada. Cole a chave
 só dentro do aplicativo; nunca envie em chat ou print.
 
+**Jeito mais fácil:** cole a chave no campo em destaque **"Cole sua chave
+de API"** — o aplicativo **reconhece o provedor pelo formato** (Gemini
+`AQ.…`/`AIza…`, Claude `sk-ant-…`, OpenRouter `sk-or-…`, Groq `gsk_…`,
+OpenAI `sk-…`), preenche modelo e URL, salva, ativa e **testa a conexão
+automaticamente**. As chaves novas do Google AI Studio (formato `AQ.…`)
+são aceitas normalmente.
+
 | Provedor | Modelo sugerido | Gerar a chave |
 | --- | --- | --- |
-| Google Gemini | `gemini-2.5-flash` | <https://aistudio.google.com/apikey> |
+| Google Gemini | `gemini-2.5-flash-lite` | <https://aistudio.google.com/apikey> |
 | OpenAI | `gpt-4o-mini` | <https://platform.openai.com/api-keys> |
 | Anthropic Claude | `claude-sonnet-4-5` | <https://console.anthropic.com/settings/keys> |
 | OpenRouter | `openai/gpt-4o-mini` | <https://openrouter.ai/keys> |
@@ -118,14 +125,14 @@ só dentro do aplicativo; nunca envie em chat ou print.
 Passo a passo resumido (o aplicativo mostra o de cada provedor, com botão
 direto para o site oficial):
 
-1. Abra **Configurações → Provedores de IA → Adicionar provedor** e escolha
-   o provedor — URL e modelo são preenchidos para você.
-2. Toque em **Gerar chave no site oficial**, entre na sua conta e crie a
-   chave (ex.: nome `AGENTFLOW`).
-3. Copie a chave, volte ao AGENTFLOW, cole no campo **Chave de API** e
-   toque em **Salvar provedor**.
-4. Toque em **Testar** para confirmar que a chave funciona, **Ativar** para
-   usar esse perfil no chat e nas tarefas, e desmarque o provedor simulado.
+1. Abra **Configurações → Provedores de IA**. Se ainda não tem chave,
+   escolha o provedor no formulário e toque em **Gerar chave no site
+   oficial**; entre na sua conta e crie a chave (ex.: nome `AGENTFLOW`).
+2. Copie a chave, volte ao AGENTFLOW e cole no campo em destaque
+   **"Cole sua chave de API"** — o provedor é reconhecido na hora.
+3. Toque em **Salvar e testar conexão**: o aplicativo guarda a chave no
+   cofre, ativa o perfil e confirma a conexão sozinho. Depois é só
+   conversar no Chat (o simulado é desligado ao ativar um perfil válido).
 
 ### Para desenvolvedores
 

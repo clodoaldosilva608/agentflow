@@ -483,3 +483,23 @@ p { line-height: 1.5; }
   background: var(--af-primary-soft); color: var(--af-text);
   overflow-wrap: anywhere;
 }
+
+/* Colar a chave e configurar tudo automaticamente */
+.quick-key {
+  background: linear-gradient(180deg, #eef5ff, #f7faff);
+  border: 1px solid #cfe3ff;
+  border-radius: 20px;
+  padding: 16px;
+  margin: 14px 0;
+}
+.quick-key-label { display: block; font-weight: 700; font-size: 1.05rem; }
+.quick-key-label input {
+  width: 100%; box-sizing: border-box; margin-top: 10px;
+  padding: 14px 16px; border-radius: 14px; font-size: 1rem;
+  border: 1px solid #b9d4f5; background: #fff; min-height: 52px;
+}
+.detected {
+  margin: 10px 0 0; padding: 10px 14px; border-radius: 12px;
+  background: #e8f7ee; color: #14532d; font-size: .95rem;
+}
+.detected-unknown { background: #fff7e0; color: #6b4e00; }

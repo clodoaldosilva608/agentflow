@@ -33,13 +33,13 @@ const PROVIDER_PRESETS: ProviderPreset[] = [
   {
     id: "gemini", name: "Google Gemini",
     baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai/",
-    defaultModel: "gemini-2.5-flash",
+    defaultModel: "gemini-2.5-flash-lite",
     keyUrl: "https://aistudio.google.com/apikey", requiresKey: true,
     steps: [
       "Toque em “Gerar chave” para abrir o Google AI Studio e entre com sua conta Google.",
       "Toque em “Create API key” (Criar chave de API) e escolha ou crie um projeto.",
-      "Copie a chave gerada.",
-      "Volte aqui, cole a chave no campo acima e toque em Salvar. Depois use Testar.",
+      "Copie a chave gerada (os formatos novos AQ.… e os antigos AIza… são aceitos).",
+      "Volte aqui e cole a chave no campo em destaque: o app reconhece o Gemini, configura tudo e testa a conexão sozinho.",
     ],
   },
   {
@@ -50,7 +50,7 @@ const PROVIDER_PRESETS: ProviderPreset[] = [
       "Toque em “Gerar chave” para abrir a plataforma da OpenAI e entre na sua conta.",
       "Toque em “Create new secret key”, dê um nome (ex.: AGENTFLOW) e confirme.",
       "Copie a chave na hora — ela só aparece uma vez. É preciso ter créditos na conta.",
-      "Volte aqui, cole a chave no campo acima e toque em Salvar. Depois use Testar.",
+      "Volte aqui e cole a chave no campo em destaque: o app reconhece o provedor, configura tudo e testa a conexão sozinho.",
     ],
   },
   {
@@ -61,7 +61,7 @@ const PROVIDER_PRESETS: ProviderPreset[] = [
       "Toque em “Gerar chave” para abrir o Console da Anthropic e entre na sua conta.",
       "Em “API Keys”, toque em “Create Key”, dê um nome (ex.: AGENTFLOW) e confirme.",
       "Copie a chave gerada (é preciso ter créditos na conta).",
-      "Volte aqui, cole a chave no campo acima e toque em Salvar. Depois use Testar.",
+      "Volte aqui e cole a chave no campo em destaque: o app reconhece o provedor, configura tudo e testa a conexão sozinho.",
     ],
   },
   {
@@ -72,7 +72,7 @@ const PROVIDER_PRESETS: ProviderPreset[] = [
       "Toque em “Gerar chave” para abrir o OpenRouter e entre na sua conta.",
       "Toque em “Create Key”, dê um nome (ex.: AGENTFLOW) e confirme.",
       "Copie a chave gerada. Com uma chave só você acessa vários modelos.",
-      "Volte aqui, cole a chave no campo acima e toque em Salvar. Depois use Testar.",
+      "Volte aqui e cole a chave no campo em destaque: o app reconhece o provedor, configura tudo e testa a conexão sozinho.",
     ],
   },
   {
@@ -82,8 +82,8 @@ const PROVIDER_PRESETS: ProviderPreset[] = [
     steps: [
       "Toque em “Gerar chave” para abrir o Console da Groq e entre na sua conta.",
       "Toque em “Create API Key”, dê um nome (ex.: AGENTFLOW) e confirme.",
-      "Copie a chave gerada.",
-      "Volte aqui, cole a chave no campo acima e toque em Salvar. Depois use Testar.",
+      "Copie a chave gerada (os formatos novos AQ.… e os antigos AIza… são aceitos).",
+      "Volte aqui e cole a chave no campo em destaque: o app reconhece o Gemini, configura tudo e testa a conexão sozinho.",
     ],
   },
   {
@@ -94,7 +94,7 @@ const PROVIDER_PRESETS: ProviderPreset[] = [
       "Toque em “Baixar o Ollama”, instale no computador e abra o programa.",
       "Baixe um modelo, por exemplo: ollama pull llama3.2",
       "Aqui não precisa de chave: é o modelo rodando no seu próprio aparelho.",
-      "Salve o perfil e use Testar com o Ollama aberto.",
+      "Toque em Salvar e testar com o Ollama aberto.",
     ],
   },
   {
@@ -105,10 +105,23 @@ const PROVIDER_PRESETS: ProviderPreset[] = [
       "Use qualquer serviço com API compatível com OpenAI (chat completions).",
       "Gere a chave no painel do serviço escolhido e copie.",
       "Preencha a URL base (terminando em /v1, em geral), o modelo e cole a chave.",
-      "Salve e use Testar para confirmar a conexão.",
+      "Toque em Salvar e testar para confirmar a conexão.",
     ],
   },
 ];
+/* Reconhece o provedor pelo formato da chave colada (espelho da função
+   pura em crates/ai-provider). null = desconhecido: não bloqueia, mantém
+   o provedor selecionado/personalizado. */
+function detectProviderFromKey(raw: string): string | null {
+  const key = raw.trim();
+  if (key.startsWith("AQ.") || key.startsWith("AIza")) return "gemini";
+  if (key.startsWith("sk-ant-")) return "anthropic";
+  if (key.startsWith("sk-or-")) return "openrouter";
+  if (key.startsWith("gsk_")) return "groq";
+  if (key.startsWith("sk-")) return "openai";
+  return null;
+}
+
 interface HomeConfigView { baseUrl: string; hasToken: boolean; version: string | null }
 interface PendingPlan {
   taskId: string; approvalId: string; objective: string;
@@ -227,6 +240,8 @@ export function App() {
   const [baseUrl, setBaseUrl] = useState(PROVIDER_PRESETS[0].baseUrl);
   const [model, setModel] = useState(PROVIDER_PRESETS[0].defaultModel);
   const [apiKey, setApiKey] = useState("");
+  const [quickKey, setQuickKey] = useState("");
+  const [makeActive, setMakeActive] = useState(true);
   const [testResult, setTestResult] = useState<string | null>(null);
   const [objective, setObjective] = useState("Liste os arquivos desta pasta e resuma o que há nela");
   const [folder, setFolder] = useState("");
@@ -315,27 +330,76 @@ export function App() {
     setTestResult(null);
   };
 
-  const saveProfile = () => run(async () => {
+  const detectedQuick = detectProviderFromKey(quickKey);
+  const detectedForm = detectProviderFromKey(apiKey);
+
+  /* Colar a chave no formulário manual também reconhece e configura. */
+  const handleApiKeyChange = (value: string) => {
+    setApiKey(value);
+    const detected = detectProviderFromKey(value);
+    if (detected && detected !== presetId) choosePreset(detected);
+  };
+
+  const testSavedProfile = async (profile: ProviderProfileView) => {
+    setTestResult(`Salvo. Testando a conexão com ${profile.name} (${profile.model})…`);
+    try {
+      const message = await invoke<string>("test_provider_profile", { id: profile.id });
+      setTestResult(`✅ ${message}`);
+      if (profile.active) setSimulated(false);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const hint = profile.provider === "gemini"
+        ? " Confira se a chave foi copiada inteira (sem espaços no meio) e gerada no Google AI Studio — os formatos AQ.… e AIza… são aceitos. Se persistir, gere uma chave nova no AI Studio e cole de novo."
+        : " Confira se a chave foi copiada inteira e se a conta do provedor está ativa/com créditos.";
+      setTestResult(`⚠️ Perfil salvo, mas o teste falhou: ${message}.${hint}`);
+    }
+  };
+
+  /* Salvar já testa a conexão automaticamente — sem toque separado. */
+  const saveAndTest = (input: {
+    id: string | null; name: string; provider: string;
+    baseUrl: string; model: string; key: string;
+  }) => run(async () => {
     const saved = await invoke<ProviderProfileView[]>("save_provider_profile", {
-      id: editingId, name: profileName, provider: presetId,
-      baseUrl, model, apiKey: apiKey || null,
+      id: input.id, name: input.name, provider: input.provider,
+      baseUrl: input.baseUrl, model: input.model,
+      apiKey: input.key.trim() || null, activate: makeActive,
     });
-    setProfiles(saved); setApiKey("");
-    const current = saved.find((p) => p.id === editingId)
+    setProfiles(saved);
+    const current = saved.find((profile) => profile.id === input.id)
       ?? saved[saved.length - 1];
-    if (current) setEditingId(current.id);
-    setNotice(apiKey
-      ? "Perfil salvo. A chave ficou no cofre do aparelho — agora toque em Testar."
-      : "Perfil salvo (chave anterior mantida, se havia).");
+    if (current) {
+      setEditingId(current.id);
+      editProfile(current);
+      await testSavedProfile(current);
+    }
   });
 
+  const saveProfile = () => {
+    setApiKey("");
+    saveAndTest({
+      id: editingId, name: profileName, provider: presetId,
+      baseUrl, model, key: apiKey,
+    });
+  };
+
+  /* Fluxo em destaque: colar a chave → reconhecer → configurar → testar. */
+  const saveQuickKey = () => {
+    const chosen = PROVIDER_PRESETS.find((presetItem) => presetItem.id === (detectedQuick ?? presetId))
+      ?? PROVIDER_PRESETS[0];
+    const baseName = chosen.name;
+    const taken = profiles.filter((profile) => profile.name.startsWith(baseName)).length;
+    const name = taken === 0 ? baseName : `${baseName} ${taken + 1}`;
+    const key = quickKey;
+    setQuickKey("");
+    saveAndTest({
+      id: null, name, provider: chosen.id,
+      baseUrl: chosen.baseUrl, model: chosen.defaultModel, key,
+    });
+  };
+
   const testProfile = (profile: ProviderProfileView) => run(async () => {
-    setTestResult(`Testando ${profile.name}…`);
-    try {
-      setTestResult(await invoke<string>("test_provider_profile", { id: profile.id }));
-    } catch (error) {
-      setTestResult(error instanceof Error ? error.message : String(error));
-    }
+    await testSavedProfile(profile);
   });
 
   const propose = () => run(async () => {
@@ -1109,8 +1173,45 @@ export function App() {
           Cada chave fica só no <strong>cofre do aparelho</strong> — nunca no banco,
           nunca volta para esta tela.
         </p>
+        <div className="quick-key">
+          <label className="quick-key-label">Cole sua chave de API
+            <input type="password" value={quickKey} autoComplete="off"
+              onChange={(e) => setQuickKey(e.target.value)}
+              placeholder="Cole a chave aqui — o app reconhece o provedor sozinho" />
+          </label>
+          {quickKey.trim() && (
+            detectedQuick ? (
+              <p className="detected" role="status">
+                ✅ Reconhecido: <strong>{PROVIDER_PRESETS.find((presetItem) => presetItem.id === detectedQuick)?.name}</strong>
+                {" · modelo "}{PROVIDER_PRESETS.find((presetItem) => presetItem.id === detectedQuick)?.defaultModel}
+                {" — é só tocar em Salvar e testar."}
+              </p>
+            ) : (
+              <p className="detected detected-unknown" role="status">
+                Não reconheci o formato desta chave. Sem problema: ela será salva
+                como <strong>{preset.name}</strong> (o provedor selecionado abaixo) e
+                testada do mesmo jeito. Se for outro serviço, escolha-o no formulário.
+              </p>
+            )
+          )}
+          <div className="actions">
+            <button className="btn btn-primary" onClick={saveQuickKey}
+              disabled={busy || !quickKey.trim()}>
+              Salvar e testar conexão
+            </button>
+            <label className="check">
+              <input type="checkbox" checked={makeActive}
+                onChange={(e) => setMakeActive(e.target.checked)} />
+              Usar como provedor ativo
+            </label>
+          </div>
+          <p className="muted small">
+            Ainda não tem chave? Escolha o provedor no formulário abaixo e use o
+            passo a passo com o botão direto para o site oficial.
+          </p>
+        </div>
         {profiles.length === 0 && (
-          <p className="muted">Nenhum provedor ainda. Escolha um abaixo, gere a chave no site oficial e cole aqui.</p>
+          <p className="muted">Nenhum provedor ainda. Cole uma chave acima ou gere uma pelo passo a passo abaixo.</p>
         )}
         <ul className="provider-list">
           {profiles.map((profile) => (
@@ -1156,7 +1257,7 @@ export function App() {
           <label>URL base<input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="https://…/v1" /></label>
           {preset.requiresKey && (
             <label>Chave de API
-              <input type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)}
+              <input type="password" value={apiKey} onChange={(e) => handleApiKeyChange(e.target.value)}
                 placeholder={editingId && profiles.find((p) => p.id === editingId)?.hasKey
                   ? "•••••••• (já guardada — deixe vazio para manter)"
                   : "cole a sua chave aqui"}
@@ -1165,6 +1266,17 @@ export function App() {
           )}
         </div>
 
+        {apiKey.trim() && (
+          detectedForm ? (
+            <p className="detected" role="status">
+              ✅ Reconhecido: <strong>{PROVIDER_PRESETS.find((presetItem) => presetItem.id === detectedForm)?.name}</strong> — provedor, URL e modelo preenchidos automaticamente.
+            </p>
+          ) : (
+            <p className="detected detected-unknown" role="status">
+              Formato não reconhecido — a chave será salva como {preset.name} e testada ao salvar.
+            </p>
+          )
+        )}
         <div className="key-guide" aria-label={`Como gerar a chave: ${preset.name}`}>
           <h4>Como gerar sua chave — {preset.name}</h4>
           <ol>
@@ -1185,7 +1297,7 @@ export function App() {
 
         <div className="actions">
           <button className="btn btn-primary" onClick={saveProfile} disabled={busy || !baseUrl.trim() || !model.trim()}>
-            {editingId ? "Salvar alterações" : "Salvar provedor"}
+            {editingId ? "Salvar e testar conexão" : "Salvar e testar conexão"}
           </button>
           {editingId && (
             <button className="btn" disabled={busy} onClick={() => {
