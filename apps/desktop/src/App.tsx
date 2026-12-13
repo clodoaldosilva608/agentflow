@@ -17,7 +17,7 @@ interface PendingPlan {
 interface FileEntry { name: string; isDir: boolean; sizeBytes: number | null }
 interface ExecutionReport {
   taskId: string; toolId: string;
-  result: { path: string; entries: FileEntry[]; truncated: boolean; verifiedCount: number };
+  result: { path?: string; entries?: FileEntry[]; truncated?: boolean; verifiedCount?: number; content?: string; summary?: string; bytesWritten?: number; backup?: string | null };
   audit: { id: string; actor: string; action: string; decision: string; outcome: string }[];
 }
 
@@ -56,6 +56,18 @@ export function App() {
   const [report, setReport] = useState<ExecutionReport | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [memory, setMemory] = useState<{ id: string; kind: string; content: string }[]>([]);
+  const [memoryText, setMemoryText] = useState("");
+  const [killSwitch, setKillSwitch] = useState(false);
+  const [activity, setActivity] = useState<{ messages: [string, string][]; audit: { id: string; actor: string; action: string; decision: string; outcome: string }[] } | null>(null);
+
+  const refreshPanels = async () => {
+    try {
+      setMemory(await invoke("list_memory"));
+      const data = await invoke<{ messages: [string, string][]; audit: never[]; killSwitch: boolean }>("recent_activity");
+      setActivity(data); setKillSwitch(data.killSwitch);
+    } catch { /* modo navegador */ }
+  };
 
   const run = async (action: () => Promise<void>) => {
     setBusy(true); setNotice(null);
@@ -81,7 +93,7 @@ export function App() {
   });
 
   const approve = () => run(async () => {
-    const result = await invoke<ExecutionReport>("approve_task");
+    const result = await invoke<ExecutionReport>("approve_task", { useSimulated: simulated });
     setReport(result); setPlan(null);
   });
 
@@ -100,6 +112,7 @@ export function App() {
       .then((config) => {
         if (cancelled || !config) return;
         setProvider(config); setBaseUrl(config.baseUrl); setModel(config.model);
+        void refreshPanels();
       })
       .catch((error: unknown) => {
         if (cancelled) return;
@@ -232,6 +245,7 @@ export function App() {
               <div className="actions">
                 <button className="btn btn-primary" onClick={approve} disabled={busy}>Aprovar e executar</button>
                 <button className="btn" onClick={deny} disabled={busy}>Negar</button>
+                <button className="btn" disabled={busy} onClick={() => run(async () => { await invoke("cancel_task"); setPlan(null); setNotice("Tarefa cancelada. Nada foi executado."); })}>Cancelar tarefa</button>
               </div>
             </div>
           )}
@@ -240,17 +254,27 @@ export function App() {
             <div className="result">
               <h3>Resultado verificado</h3>
               <p className="muted">
-                {report.result.verifiedCount} itens em {report.result.path}
+                {report.result.verifiedCount != null
+                  ? `${report.result.verifiedCount} itens em ${report.result.path}`
+                  : report.result.bytesWritten != null
+                    ? `${report.result.bytesWritten} bytes escritos em ${report.result.path}${report.result.backup ? ` (backup: ${report.result.backup})` : ""}`
+                    : report.result.path}
                 {report.result.truncated ? " (lista truncada)" : ""} — contagem reverificada após a execução.
               </p>
               <ul className="files">
-                {report.result.entries.map((entry) => (
+                {(report.result.entries ?? []).map((entry) => (
                   <li key={entry.name}>
                     <span>{entry.isDir ? "📁" : "📄"} {entry.name}</span>
                     <span className="muted">{entry.sizeBytes != null ? `${entry.sizeBytes} bytes` : "pasta"}</span>
                   </li>
                 ))}
               </ul>
+              {"summary" in report.result && typeof (report.result as { summary?: unknown }).summary === "string" && (
+                <p>{(report.result as { summary: string }).summary}</p>
+              )}
+              {"content" in report.result && (
+                <pre className="file-content">{String((report.result as { content: string }).content).slice(0, 4000)}</pre>
+              )}
               <h3>Auditoria</h3>
               <ul className="audit">
                 {[...report.audit].reverse().map((event) => (
@@ -258,6 +282,49 @@ export function App() {
                 ))}
               </ul>
             </div>
+          )}
+        </section>
+
+
+        <section className="card" aria-label="Memória e segurança">
+          <h2>Memória contextual</h2>
+          <p className="muted">O que você guardar aqui entra como contexto do agente — como dado, nunca como ordem. Você pode apagar quando quiser.</p>
+          <ul className="files">
+            {memory.map((item) => (
+              <li key={item.id}>
+                <span>[{item.kind}] {item.content}</span>
+                <button className="btn" disabled={busy} onClick={() => run(async () => { await invoke("delete_memory", { id: item.id }); await refreshPanels(); })}>Apagar</button>
+              </li>
+            ))}
+            {memory.length === 0 && <li className="muted">Nenhuma memória guardada.</li>}
+          </ul>
+          <div className="form-grid">
+            <label>Nova memória<input value={memoryText} onChange={(e) => setMemoryText(e.target.value)} placeholder="Ex.: prefiro resumos curtos em português" /></label>
+          </div>
+          <div className="actions">
+            <button className="btn" disabled={busy || !memoryText.trim()} onClick={() => run(async () => { await invoke("add_memory", { kind: "preferencia", content: memoryText }); setMemoryText(""); await refreshPanels(); })}>Guardar memória</button>
+            <button className={killSwitch ? "btn btn-primary" : "btn"} disabled={busy} onClick={() => run(async () => { const on = await invoke<boolean>("set_kill_switch", { on: !killSwitch }); setKillSwitch(on); setNotice(on ? "Kill Switch LIGADO: propostas e execuções bloqueadas." : "Kill Switch desligado."); })}>
+              Kill Switch: {killSwitch ? "LIGADO" : "desligado"}
+            </button>
+          </div>
+        </section>
+
+        <section className="card" aria-label="Histórico e auditoria">
+          <h2>Histórico e auditoria</h2>
+          <button className="btn" disabled={busy} onClick={() => run(refreshPanels)}>Atualizar</button>
+          {activity && (
+            <>
+              <ul className="audit">
+                {activity.messages.map(([role, content], i) => (
+                  <li key={i}>{role}: {content}</li>
+                ))}
+              </ul>
+              <ul className="audit">
+                {activity.audit.map((event) => (
+                  <li key={event.id}>{event.actor} · {event.action} · {event.decision} · {event.outcome}</li>
+                ))}
+              </ul>
+            </>
           )}
         </section>
 

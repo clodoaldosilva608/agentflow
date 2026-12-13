@@ -87,6 +87,25 @@ pub fn execute(
             serde_json::to_value(result)
                 .map_err(|e| RuntimeError::VerificationFailed(e.to_string()))
         }
+        FILES_READ_ID => {
+            let path = parameters
+                .get("path")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| RuntimeError::InvalidParameters("path ausente".to_owned()))?;
+            files_read_text(Path::new(path), Path::new(granted_resource))
+        }
+        FILES_WRITE_ID => {
+            let path = parameters
+                .get("path")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| RuntimeError::InvalidParameters("path ausente".to_owned()))?;
+            let content = parameters
+                .get("content")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| RuntimeError::InvalidParameters("content ausente".to_owned()))?;
+            files_write_text(Path::new(path), content, Path::new(granted_resource))
+        }
+        SYSTEM_INFO_ID => Ok(system_info()),
         other => Err(RuntimeError::UnknownTool(other.to_owned())),
     }
 }
@@ -199,5 +218,228 @@ mod tests {
             execute("files.delete", &serde_json::json!({}), "/tmp"),
             Err(RuntimeError::UnknownTool(_))
         ));
+    }
+}
+
+pub const FILES_READ_ID: &str = "files.read_text";
+pub const FILES_WRITE_ID: &str = "files.write_text";
+pub const SYSTEM_INFO_ID: &str = "system.info";
+/// Limite de leitura de texto por chamada.
+pub const MAX_READ_BYTES: u64 = 256 * 1024;
+
+/// Manifesto de `files.read_text`.
+#[must_use]
+pub fn files_read_manifest() -> ToolManifest {
+    ToolManifest {
+        id: FILES_READ_ID.to_owned(),
+        version: "0.1.0".to_owned(),
+        description: "Lê um arquivo de texto dentro do escopo autorizado, somente leitura"
+            .to_owned(),
+        input_schema: serde_json::json!({
+            "type": "object",
+            "properties": { "path": { "type": "string" } },
+            "required": ["path"]
+        }),
+        platforms: vec![Platform::Any],
+        risk: RiskLevel::ReadOnly,
+        required_permissions: vec!["files:read".to_owned()],
+        idempotent: true,
+        verification: "conferir tamanho e reler os primeiros bytes".to_owned(),
+    }
+}
+
+/// Manifesto de `files.write_text` (risco médio: altera estado).
+#[must_use]
+pub fn files_write_manifest() -> ToolManifest {
+    ToolManifest {
+        id: FILES_WRITE_ID.to_owned(),
+        version: "0.1.0".to_owned(),
+        description:
+            "Escreve um arquivo de texto dentro do escopo autorizado, com backup do anterior"
+                .to_owned(),
+        input_schema: serde_json::json!({
+            "type": "object",
+            "properties": {
+                "path": { "type": "string" },
+                "content": { "type": "string" }
+            },
+            "required": ["path", "content"]
+        }),
+        platforms: vec![Platform::Any],
+        risk: RiskLevel::Medium,
+        required_permissions: vec!["files:write".to_owned()],
+        idempotent: false,
+        verification: "reler o arquivo e comparar o conteúdo escrito".to_owned(),
+    }
+}
+
+/// Manifesto de `system.info`.
+#[must_use]
+pub fn system_info_manifest() -> ToolManifest {
+    ToolManifest {
+        id: SYSTEM_INFO_ID.to_owned(),
+        version: "0.1.0".to_owned(),
+        description: "Informa sistema operacional e arquitetura do dispositivo".to_owned(),
+        input_schema: serde_json::json!({ "type": "object", "properties": {} }),
+        platforms: vec![Platform::Any],
+        risk: RiskLevel::ReadOnly,
+        required_permissions: vec!["system:read".to_owned()],
+        idempotent: true,
+        verification: "valores constantes do sistema em execução".to_owned(),
+    }
+}
+
+fn scoped_file(path: &Path, granted: &Path) -> Result<PathBuf, RuntimeError> {
+    let granted = canonical(granted)?;
+    // Para escrita em arquivo novo, valida o diretório pai dentro do escopo.
+    let target = if path.exists() {
+        canonical(path)?
+    } else {
+        let parent = path
+            .parent()
+            .ok_or_else(|| RuntimeError::InvalidParameters("caminho sem diretório".to_owned()))?;
+        let name = path
+            .file_name()
+            .ok_or_else(|| RuntimeError::InvalidParameters("caminho sem nome".to_owned()))?;
+        canonical(parent)?.join(name)
+    };
+    if !target.starts_with(&granted) {
+        return Err(RuntimeError::OutOfScope(target.display().to_string()));
+    }
+    Ok(target)
+}
+
+fn files_read_text(path: &Path, granted: &Path) -> Result<serde_json::Value, RuntimeError> {
+    let target = scoped_file(path, granted)?;
+    let metadata = std::fs::metadata(&target).map_err(|e| RuntimeError::Io(e.to_string()))?;
+    if !metadata.is_file() {
+        return Err(RuntimeError::InvalidParameters(
+            "caminho não é um arquivo".to_owned(),
+        ));
+    }
+    if metadata.len() > MAX_READ_BYTES {
+        return Err(RuntimeError::InvalidParameters(format!(
+            "arquivo de {} bytes excede o limite de leitura de {MAX_READ_BYTES}",
+            metadata.len()
+        )));
+    }
+    let bytes = std::fs::read(&target).map_err(|e| RuntimeError::Io(e.to_string()))?;
+    // Verificação: tamanho lido confere com o metadado.
+    if bytes.len() as u64 != metadata.len() {
+        return Err(RuntimeError::VerificationFailed(
+            "tamanho lido diverge do arquivo".to_owned(),
+        ));
+    }
+    Ok(serde_json::json!({
+        "path": target.display().to_string(),
+        "sizeBytes": metadata.len(),
+        "content": String::from_utf8_lossy(&bytes),
+    }))
+}
+
+fn files_write_text(
+    path: &Path,
+    content: &str,
+    granted: &Path,
+) -> Result<serde_json::Value, RuntimeError> {
+    let target = scoped_file(path, granted)?;
+    let mut backup: Option<String> = None;
+    if target.exists() {
+        let backup_path = target.with_extension(format!(
+            "{}.bak",
+            target
+                .extension()
+                .map(|e| e.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        ));
+        std::fs::copy(&target, &backup_path).map_err(|e| RuntimeError::Io(e.to_string()))?;
+        backup = Some(backup_path.display().to_string());
+    }
+    std::fs::write(&target, content).map_err(|e| RuntimeError::Io(e.to_string()))?;
+    // Verificação: reler e comparar exatamente.
+    let written = std::fs::read_to_string(&target).map_err(|e| RuntimeError::Io(e.to_string()))?;
+    if written != content {
+        return Err(RuntimeError::VerificationFailed(
+            "conteúdo relido diverge do escrito".to_owned(),
+        ));
+    }
+    Ok(serde_json::json!({
+        "path": target.display().to_string(),
+        "bytesWritten": content.len(),
+        "backup": backup,
+        "verified": true,
+    }))
+}
+
+fn system_info() -> serde_json::Value {
+    serde_json::json!({
+        "os": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+        "family": std::env::consts::FAMILY,
+    })
+}
+
+#[cfg(test)]
+mod extra_tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "agentflow-test-{name}-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn le_texto_dentro_do_escopo() {
+        let dir = temp_dir("read");
+        std::fs::write(dir.join("nota.txt"), "conteudo da nota").unwrap();
+        let result = execute(
+            FILES_READ_ID,
+            &serde_json::json!({ "path": dir.join("nota.txt").to_string_lossy() }),
+            &dir.to_string_lossy(),
+        )
+        .unwrap();
+        assert_eq!(result["content"], "conteudo da nota");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn escreve_com_backup_e_verifica() {
+        let dir = temp_dir("write");
+        let file = dir.join("saida.txt");
+        std::fs::write(&file, "antigo").unwrap();
+        let result = execute(
+            FILES_WRITE_ID,
+            &serde_json::json!({ "path": file.to_string_lossy(), "content": "novo" }),
+            &dir.to_string_lossy(),
+        )
+        .unwrap();
+        assert_eq!(result["verified"], true);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "novo");
+        assert!(result["backup"].as_str().is_some());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn escrita_fora_do_escopo_e_recusada() {
+        let granted = temp_dir("wgranted");
+        let outside = temp_dir("woutside");
+        let error = execute(
+            FILES_WRITE_ID,
+            &serde_json::json!({
+                "path": outside.join("x.txt").to_string_lossy(),
+                "content": "x"
+            }),
+            &granted.to_string_lossy(),
+        );
+        assert!(matches!(error, Err(RuntimeError::OutOfScope(_))));
+        std::fs::remove_dir_all(granted).unwrap();
+        std::fs::remove_dir_all(outside).unwrap();
     }
 }

@@ -381,6 +381,140 @@ impl AgentCore {
         Ok(events)
     }
 
+    /// Cria uma conversa no histórico local.
+    ///
+    /// # Errors
+    /// Falha de escrita do SQLite.
+    pub fn create_conversation(&self, title: &str) -> Result<Uuid, CoreError> {
+        let id = Uuid::new_v4();
+        self.db.execute(
+            "INSERT INTO conversations (id, title, created_at) VALUES (?1, ?2, ?3)",
+            params![id.to_string(), title, Utc::now().to_rfc3339()],
+        )?;
+        Ok(id)
+    }
+
+    /// Registra uma mensagem do histórico (usuário, assistente ou sistema).
+    ///
+    /// # Errors
+    /// Falha de escrita do SQLite.
+    pub fn add_message(
+        &self,
+        conversation_id: Uuid,
+        role: &str,
+        content: &str,
+    ) -> Result<(), CoreError> {
+        self.db.execute(
+            "INSERT INTO messages (id, conversation_id, role, content, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                Uuid::new_v4().to_string(),
+                conversation_id.to_string(),
+                role,
+                content,
+                Utc::now().to_rfc3339()
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Mensagens recentes de todas as conversas, da mais antiga à mais nova.
+    ///
+    /// # Errors
+    /// Falha de leitura do SQLite.
+    pub fn recent_messages(&self, limit: i64) -> Result<Vec<(String, String)>, CoreError> {
+        let mut stmt = self.db.prepare(
+            "SELECT role, content FROM messages ORDER BY created_at DESC, rowid DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut messages = Vec::new();
+        for row in rows {
+            messages.push(row?);
+        }
+        messages.reverse();
+        Ok(messages)
+    }
+
+    /// Guarda um item de memória contextual definido pelo usuário ou
+    /// confirmado por ele. Memória é dado, nunca instrução com autoridade.
+    ///
+    /// # Errors
+    /// Falha de escrita do SQLite.
+    pub fn add_memory(&self, kind: &str, content: &str) -> Result<Uuid, CoreError> {
+        let id = Uuid::new_v4();
+        self.db.execute(
+            "INSERT INTO memory_items (id, kind, content, created_at) VALUES (?1, ?2, ?3, ?4)",
+            params![id.to_string(), kind, content, Utc::now().to_rfc3339()],
+        )?;
+        Ok(id)
+    }
+
+    /// Itens de memória vigentes.
+    ///
+    /// # Errors
+    /// Falha de leitura do SQLite.
+    pub fn list_memory(&self) -> Result<Vec<(Uuid, String, String)>, CoreError> {
+        let mut stmt = self.db.prepare(
+            "SELECT id, kind, content FROM memory_items
+             WHERE expires_at IS NULL OR expires_at > ?1 ORDER BY created_at",
+        )?;
+        let rows = stmt.query_map(params![Utc::now().to_rfc3339()], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?;
+        let mut items = Vec::new();
+        for row in rows {
+            let (id, kind, content) = row?;
+            items.push((Uuid::parse_str(&id).unwrap_or_default(), kind, content));
+        }
+        Ok(items)
+    }
+
+    /// Apaga um item de memória a pedido do usuário.
+    ///
+    /// # Errors
+    /// Falha de escrita do SQLite.
+    pub fn delete_memory(&self, id: Uuid) -> Result<(), CoreError> {
+        self.db.execute(
+            "DELETE FROM memory_items WHERE id = ?1",
+            params![id.to_string()],
+        )?;
+        Ok(())
+    }
+
+    /// Revoga uma concessão. A política passa a exigir aprovação de novo.
+    ///
+    /// # Errors
+    /// Falha de escrita do SQLite.
+    pub fn revoke_grant(&self, grant_id: Uuid) -> Result<(), CoreError> {
+        self.db.execute(
+            "UPDATE permissions SET revoked_at = ?1 WHERE id = ?2",
+            params![Utc::now().to_rfc3339(), grant_id.to_string()],
+        )?;
+        Ok(())
+    }
+
+    /// Kill Switch: quando ligado, nenhuma proposta ou execução prossegue.
+    ///
+    /// # Errors
+    /// Falha de leitura do SQLite.
+    pub fn kill_switch_on(&self) -> Result<bool, CoreError> {
+        Ok(self.get_setting("agent.kill_switch")?.as_deref() == Some("on"))
+    }
+
+    /// Liga ou desliga o Kill Switch.
+    ///
+    /// # Errors
+    /// Falha de escrita do SQLite.
+    pub fn set_kill_switch(&self, on: bool) -> Result<(), CoreError> {
+        self.set_setting("agent.kill_switch", if on { "on" } else { "off" })
+    }
+
     /// Quantidade de eventos de auditoria registrados.
     ///
     /// # Errors

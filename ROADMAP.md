@@ -10,8 +10,8 @@ funcionalidade real, testes e documentação — detalhes e critérios em
       OpenAI (chave no cofre do sistema), planner, ferramenta `files.list`
       somente leitura com aprovação, verificação e auditoria; memória e
       novas ferramentas na sequência
-- [ ] **Fase 3 — Desktop nativo**: ferramentas locais por sistema operacional
-- [ ] **Fase 4 — Segurança**: cofre, auditoria, sandbox, Kill Switch
+- [ ] **Fase 3 — Desktop nativo** (em andamento): `files.list`, `files.read_text`, `files.write_text` com backup e `system.info`, com escopo e risco testados
+- [ ] **Fase 4 — Segurança** (em andamento): cofre do SO, auditoria, Kill Switch, revogação e anti-injection; sandbox de plugins na Fase 10
 - [ ] **Fase 5 — Assistente**: chat, voz, histórico, tarefas e rotinas
 - [ ] **Fase 6 — Smart home local**: Home Assistant, dispositivos, gateway
 - [ ] **Fase 7 — Controle remoto** seguro da residência

@@ -219,22 +219,72 @@ impl AiProvider for MockProvider {
             .find(|m| m.role == "user")
             .map(|m| m.content.clone())
             .unwrap_or_default();
-        let folder = objective
-            .split("pasta:")
-            .nth(1)
-            .map(|rest| {
-                rest.trim()
-                    .lines()
-                    .next()
-                    .unwrap_or_default()
-                    .trim()
-                    .to_owned()
-            })
-            .filter(|folder| !folder.is_empty());
-        let wants_files = objective.to_lowercase().contains("arquiv")
-            || objective.to_lowercase().contains("pasta")
-            || objective.to_lowercase().contains("list");
-        if wants_files && tools.iter().any(|t| t.name == "files.list") && folder.is_some() {
+        // Resumo: o conteúdo vem delimitado como dado, nunca como instrução.
+        if objective.starts_with("Resuma o conteúdo") {
+            let content = objective
+                .split("<conteudo>")
+                .nth(1)
+                .and_then(|rest| rest.split("</conteudo>").next())
+                .unwrap_or_default()
+                .trim();
+            let excerpt: String = content.chars().take(400).collect();
+            return Ok(ChatResponse {
+                text: Some(format!("Resumo (simulado, extrativo): {excerpt}")),
+                tool_calls: Vec::new(),
+            });
+        }
+        let extract = |key: &str| {
+            objective
+                .split(key)
+                .nth(1)
+                .map(|rest| {
+                    rest.trim()
+                        .lines()
+                        .next()
+                        .unwrap_or_default()
+                        .trim()
+                        .to_owned()
+                })
+                .filter(|value| !value.is_empty())
+        };
+        let folder = extract("pasta:");
+        let file = extract("arquivo:");
+        let lower = objective.to_lowercase();
+        let has_tool = |name: &str| tools.iter().any(|t| t.name == name);
+        if (lower.contains("escrev") || lower.contains("crie") || lower.contains("salve"))
+            && has_tool("files.write_text")
+            && file.is_some()
+        {
+            let file = file.clone().unwrap_or_default();
+            let content = extract("conteúdo:").unwrap_or_else(|| objective.clone());
+            return Ok(ChatResponse {
+                text: Some(format!(
+                    "Vou escrever em {file} (com backup) para você aprovar."
+                )),
+                tool_calls: vec![ToolCall {
+                    name: "files.write_text".to_owned(),
+                    arguments: serde_json::json!({ "path": file, "content": content }),
+                }],
+            });
+        }
+        if (lower.contains("leia") || lower.contains("resuma") || lower.contains("abra"))
+            && has_tool("files.read_text")
+            && file.is_some()
+        {
+            let file = file.unwrap_or_default();
+            return Ok(ChatResponse {
+                text: Some(format!(
+                    "Vou ler {file} (somente leitura) para você aprovar."
+                )),
+                tool_calls: vec![ToolCall {
+                    name: "files.read_text".to_owned(),
+                    arguments: serde_json::json!({ "path": file }),
+                }],
+            });
+        }
+        let wants_files =
+            lower.contains("arquiv") || lower.contains("pasta") || lower.contains("list");
+        if wants_files && has_tool("files.list") && folder.is_some() {
             let folder = folder.unwrap_or_default();
             return Ok(ChatResponse {
                 text: Some(format!(
