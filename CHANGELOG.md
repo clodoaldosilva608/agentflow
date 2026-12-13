@@ -5,6 +5,19 @@ versionamento semântico a partir da primeira release.
 
 ## Não lançado
 
+## 0.9.2 — 2026-12-13
+
+- Reformulação visual completa da interface no padrão aprovado no Google
+  Stitch (Apple-clean claro): navegação por telas — no celular, barra
+  inferior fixa (Chat, Voz, Casa, Aprovações, Mais); no desktop, sidebar
+  clara (Dashboard, Central de comando, Casa inteligente, Agentes,
+  Aprovações, Memória e rotinas, Dispositivos, Configurações).
+- Chat com bolhas e cartão de aprovação embutido, modo voz escuro com
+  globo em gel animado, Casa com cenas rápidas e grade de acessórios com
+  estado real, Dashboard com resumo de dados reais. Sem dados fictícios
+  do conceito: estados vazios honestos onde não há dado.
+- Nenhuma mudança no núcleo Rust nem nos comandos: só frontend.
+
 ## 0.9.1 — 2026-12-13
 
 - README ilustrado e atualizado: ícone do aplicativo, folhas de telas

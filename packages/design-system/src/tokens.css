@@ -1,41 +1,38 @@
-/* AGENTFLOW — tokens do design system (origem: conceito Stitch, Fase 0).
-   Superfícies claras estilo Apple, azul primário, violeta para IA. */
+/* AGENTFLOW — tokens do design system (conceito Stitch aprovado).
+   Direção Apple-clean CLARA: branco/prata perolado, cartões claros
+   arredondados, azul Apple. O modo voz é escuro por design (tela própria),
+   não por prefers-color-scheme — por isso não há tema escuro global aqui:
+   o aplicativo mantém a identidade clara do conceito em qualquer aparelho. */
 :root {
+  color-scheme: light;
   --af-primary: #0059b5;
   --af-primary-container: #0071e3;
+  --af-primary-soft: #e8f1fc;
   --af-violet: #4f46e5;
   --af-success: #1d8a4e;
   --af-warning: #b45309;
+  --af-warning-soft: #fdf3e0;
   --af-error: #c92a2a;
-  --af-background: #fbfbfd;
+  --af-background: #f5f5f7;
   --af-surface: #ffffff;
-  --af-surface-muted: #f5f5f7;
+  --af-surface-muted: #f2f2f4;
+  --af-surface-soft: #ececf0;
   --af-text: #1d1d1f;
   --af-text-muted: #6e6e73;
-  --af-border: #d2d2d7;
-  --af-radius-sm: 6px;
-  --af-radius: 10px;
-  --af-radius-md: 14px;
-  --af-radius-lg: 18px;
+  --af-border: #e3e3e8;
+  --af-radius-sm: 10px;
+  --af-radius: 14px;
+  --af-radius-md: 18px;
+  --af-radius-lg: 22px;
   --af-radius-full: 9999px;
   --af-space-xs: 4px;
   --af-space-sm: 8px;
   --af-space-md: 16px;
   --af-space-lg: 24px;
   --af-space-xl: 32px;
-  --af-font: Inter, -apple-system, "Segoe UI", sans-serif;
-  --af-font-mono: "JetBrains Mono", ui-monospace, monospace;
-  --af-shadow-card: 0 1px 2px rgb(0 0 0 / 4%), 0 8px 24px rgb(0 0 0 / 6%);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --af-background: #0b0b0d;
-    --af-surface: #1c1c1e;
-    --af-surface-muted: #2c2c2e;
-    --af-text: #f5f5f7;
-    --af-text-muted: #a1a1a6;
-    --af-border: #38383a;
-    --af-primary: #0a84ff;
-  }
+  --af-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", Inter,
+    "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --af-font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, monospace;
+  --af-shadow-card: 0 1px 2px rgb(0 0 0 / 4%), 0 8px 24px rgb(0 0 0 / 5%);
+  --af-shadow-float: 0 4px 16px rgb(0 0 0 / 10%), 0 12px 40px rgb(0 0 0 / 10%);
 }
