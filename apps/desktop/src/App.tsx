@@ -8,6 +8,19 @@ interface FoundationStatus {
   coreReady: boolean;
 }
 
+interface ProviderConfigView { baseUrl: string; model: string; hasKey: boolean }
+interface PendingPlan {
+  taskId: string; approvalId: string; objective: string;
+  assistantText: string | null; toolId: string; resource: string;
+  consequence: string; decision: string;
+}
+interface FileEntry { name: string; isDir: boolean; sizeBytes: number | null }
+interface ExecutionReport {
+  taskId: string; toolId: string;
+  result: { path: string; entries: FileEntry[]; truncated: boolean; verifiedCount: number };
+  audit: { id: string; actor: string; action: string; decision: string; outcome: string }[];
+}
+
 type LoadState =
   | { kind: "loading" }
   | { kind: "ready"; status: FoundationStatus }
@@ -16,8 +29,8 @@ type LoadState =
 
 const ROADMAP = [
   { phase: "Fase 0", label: "Auditoria e planejamento", state: "concluída" },
-  { phase: "Fase 1", label: "Fundação: monorepo, contratos, SQLite, UI base", state: "em andamento" },
-  { phase: "Fase 2", label: "Agent Core com provedor de IA e primeira ferramenta real", state: "planejada" },
+  { phase: "Fase 1", label: "Fundação: monorepo, contratos, SQLite, UI base", state: "concluída" },
+  { phase: "Fase 2", label: "Provedor de IA, planner e primeira ferramenta real", state: "em andamento" },
   { phase: "Fase 5", label: "Assistente por voz e texto", state: "planejada" },
   { phase: "Fase 6–7", label: "Casa inteligente e controle remoto seguro", state: "planejada" },
   { phase: "Fase 8", label: "Interoperabilidade MCP, AG-UI, Muse, OpenBot e Dots", state: "planejada" },
@@ -32,12 +45,61 @@ const ROADMAP = [
  */
 export function App() {
   const [load, setLoad] = useState<LoadState>({ kind: "loading" });
+  const [provider, setProvider] = useState<ProviderConfigView | null>(null);
+  const [baseUrl, setBaseUrl] = useState("https://api.openai.com/v1");
+  const [model, setModel] = useState("gpt-4o-mini");
+  const [apiKey, setApiKey] = useState("");
+  const [objective, setObjective] = useState("Liste os arquivos desta pasta e resuma o que há nela");
+  const [folder, setFolder] = useState("");
+  const [simulated, setSimulated] = useState(true);
+  const [plan, setPlan] = useState<PendingPlan | null>(null);
+  const [report, setReport] = useState<ExecutionReport | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const run = async (action: () => Promise<void>) => {
+    setBusy(true); setNotice(null);
+    try { await action(); }
+    catch (error) { setNotice(error instanceof Error ? error.message : String(error)); }
+    finally { setBusy(false); }
+  };
+
+  const saveProvider = () => run(async () => {
+    const saved = await invoke<ProviderConfigView>("save_provider_config", {
+      baseUrl, model, apiKey: apiKey || null,
+    });
+    setProvider(saved); setApiKey("");
+    setNotice(saved.hasKey ? "Provedor salvo. Chave guardada no cofre do sistema." : "URL e modelo salvos (sem chave).");
+  });
+
+  const propose = () => run(async () => {
+    setReport(null);
+    const pending = await invoke<PendingPlan>("propose_task", {
+      objective, folder, useSimulated: simulated,
+    });
+    setPlan(pending);
+  });
+
+  const approve = () => run(async () => {
+    const result = await invoke<ExecutionReport>("approve_task");
+    setReport(result); setPlan(null);
+  });
+
+  const deny = () => run(async () => {
+    await invoke("deny_task");
+    setPlan(null); setNotice("Proposta negada. Nada foi executado.");
+  });
 
   useEffect(() => {
     let cancelled = false;
     invoke<FoundationStatus>("foundation_status")
       .then((status) => {
         if (!cancelled) setLoad({ kind: "ready", status });
+        return invoke<ProviderConfigView>("get_provider_config");
+      })
+      .then((config) => {
+        if (cancelled || !config) return;
+        setProvider(config); setBaseUrl(config.baseUrl); setModel(config.model);
       })
       .catch((error: unknown) => {
         if (cancelled) return;
@@ -70,7 +132,7 @@ export function App() {
             Agentes conectados <em>Fase 8</em>
           </span>
           <span className="nav-item nav-item-disabled" aria-disabled="true">
-            Permissões e aprovações <em>Fase 2</em>
+            Permissões e aprovações <em>nesta tela</em>
           </span>
           <span className="nav-item nav-item-disabled" aria-disabled="true">
             Memória e rotinas <em>Fase 5</em>
@@ -83,8 +145,8 @@ export function App() {
         <header>
           <h1>Central de comando</h1>
           <p className="subtitle">
-            Fundação local-first em construção. O agente ainda não executa
-            tarefas — esta é a base verificável sobre a qual ele será construído.
+            Primeira fatia vertical: o modelo propõe, você aprova, o sistema executa
+            dentro do escopo concedido, verifica o resultado e audita.
           </p>
         </header>
 
@@ -122,6 +184,80 @@ export function App() {
                 <dd>{load.status.coreReady ? "pronto" : "indisponível"}</dd>
               </div>
             </dl>
+          )}
+        </section>
+
+
+        <section className="card" aria-label="Provedor de IA">
+          <h2>Provedor de IA</h2>
+          <p className="muted">
+            Qualquer API compatível com OpenAI (OpenAI, OpenRouter, Ollama local…).
+            A chave é sua e fica no cofre do sistema operacional — nunca no banco.
+            {provider?.hasKey ? " Chave já guardada no cofre." : " Nenhuma chave guardada ainda."}
+          </p>
+          <div className="form-grid">
+            <label>URL base<input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} /></label>
+            <label>Modelo<input value={model} onChange={(e) => setModel(e.target.value)} /></label>
+            <label>Chave de API<input type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder={provider?.hasKey ? "•••••••• (guardada)" : "cole a sua chave"} autoComplete="off" /></label>
+          </div>
+          <button className="btn" onClick={saveProvider} disabled={busy}>Salvar provedor</button>
+        </section>
+
+        <section className="card" aria-label="Nova tarefa">
+          <h2>Nova tarefa</h2>
+          <p className="muted">
+            O modelo propõe, você aprova, o sistema executa e verifica.
+            Primeira ferramenta real: listar arquivos de uma pasta (somente leitura).
+          </p>
+          <div className="form-grid">
+            <label>Objetivo<input value={objective} onChange={(e) => setObjective(e.target.value)} /></label>
+            <label>Pasta autorizada<input value={folder} onChange={(e) => setFolder(e.target.value)} placeholder="/home/voce/Downloads" /></label>
+            <label className="check">
+              <input type="checkbox" checked={simulated} onChange={(e) => setSimulated(e.target.checked)} />
+              Usar provedor simulado (sem chave, para testar o fluxo)
+            </label>
+          </div>
+          <button className="btn btn-primary" onClick={propose} disabled={busy || !folder.trim()}>
+            Pedir proposta ao agente
+          </button>
+          {notice && <p className="muted" role="status">{notice}</p>}
+
+          {plan && (
+            <div className="approval" role="alertdialog" aria-label="Aprovação necessária">
+              <h3>Aprovação necessária</h3>
+              {plan.assistantText && <p>{plan.assistantText}</p>}
+              <p><strong>Ferramenta:</strong> {plan.toolId} · <strong>Recurso:</strong> {plan.resource}</p>
+              <p><strong>Consequência:</strong> {plan.consequence}</p>
+              <p className="muted">Decisão da política: {plan.decision}</p>
+              <div className="actions">
+                <button className="btn btn-primary" onClick={approve} disabled={busy}>Aprovar e executar</button>
+                <button className="btn" onClick={deny} disabled={busy}>Negar</button>
+              </div>
+            </div>
+          )}
+
+          {report && (
+            <div className="result">
+              <h3>Resultado verificado</h3>
+              <p className="muted">
+                {report.result.verifiedCount} itens em {report.result.path}
+                {report.result.truncated ? " (lista truncada)" : ""} — contagem reverificada após a execução.
+              </p>
+              <ul className="files">
+                {report.result.entries.map((entry) => (
+                  <li key={entry.name}>
+                    <span>{entry.isDir ? "📁" : "📄"} {entry.name}</span>
+                    <span className="muted">{entry.sizeBytes != null ? `${entry.sizeBytes} bytes` : "pasta"}</span>
+                  </li>
+                ))}
+              </ul>
+              <h3>Auditoria</h3>
+              <ul className="audit">
+                {[...report.audit].reverse().map((event) => (
+                  <li key={event.id}>{event.actor} · {event.action} · {event.decision} · {event.outcome}</li>
+                ))}
+              </ul>
+            </div>
           )}
         </section>
 

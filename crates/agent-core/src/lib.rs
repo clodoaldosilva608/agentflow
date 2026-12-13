@@ -5,7 +5,7 @@
 //! auditoria. Planner, memória e provedores de IA entram na Fase 2 sobre
 //! esta base — nada aqui finge executar tarefa ainda.
 
-use agentflow_shared_contracts::{AuditEvent, TaskState};
+use agentflow_shared_contracts::{ApprovalRequest, AuditEvent, PermissionGrant, TaskState};
 use chrono::Utc;
 use rusqlite::{params, Connection};
 use thiserror::Error;
@@ -180,6 +180,205 @@ impl AgentCore {
             ],
         )?;
         Ok(())
+    }
+
+    /// Salva uma configuração não secreta (ex.: provedor e modelo de IA).
+    /// Segredos nunca entram aqui: vivem no cofre do sistema operacional.
+    ///
+    /// # Errors
+    /// Falha de escrita do SQLite.
+    pub fn set_setting(&self, key: &str, value: &str) -> Result<(), CoreError> {
+        self.db.execute(
+            "INSERT INTO agent_settings (key, value, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(key) DO UPDATE SET value = ?2, updated_at = ?3",
+            params![key, value, Utc::now().to_rfc3339()],
+        )?;
+        Ok(())
+    }
+
+    /// # Errors
+    /// Falha de leitura do SQLite.
+    pub fn get_setting(&self, key: &str) -> Result<Option<String>, CoreError> {
+        let value = self
+            .db
+            .query_row(
+                "SELECT value FROM agent_settings WHERE key = ?1",
+                params![key],
+                |row| row.get::<_, String>(0),
+            )
+            .map(Some)
+            .or_else(|err| match err {
+                rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                other => Err(other),
+            })?;
+        Ok(value)
+    }
+
+    /// Registra uma concessão de permissão feita pelo usuário.
+    ///
+    /// # Errors
+    /// Falha de escrita do SQLite.
+    pub fn record_grant(&self, grant: &PermissionGrant) -> Result<(), CoreError> {
+        self.db.execute(
+            "INSERT INTO permissions
+             (id, tool_id, resource, purpose, granted_at, expires_at, revoked_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                grant.id.to_string(),
+                grant.tool_id,
+                grant.resource,
+                grant.purpose,
+                grant.granted_at.to_rfc3339(),
+                grant.expires_at.map(|t| t.to_rfc3339()),
+                grant.revoked_at.map(|t| t.to_rfc3339())
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Concessões registradas (ativas, expiradas e revogadas; a política
+    /// filtra pelo estado).
+    ///
+    /// # Errors
+    /// Falha de leitura do SQLite.
+    pub fn list_grants(&self) -> Result<Vec<PermissionGrant>, CoreError> {
+        let mut stmt = self.db.prepare(
+            "SELECT id, tool_id, resource, purpose, granted_at, expires_at, revoked_at
+             FROM permissions",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, Option<String>>(5)?,
+                row.get::<_, Option<String>>(6)?,
+            ))
+        })?;
+        let mut grants = Vec::new();
+        for row in rows {
+            let (id, tool_id, resource, purpose, granted, expires, revoked) = row?;
+            let parse = |value: &str| {
+                chrono::DateTime::parse_from_rfc3339(value)
+                    .map_or_else(|_| Utc::now(), |t| t.with_timezone(&Utc))
+            };
+            grants.push(PermissionGrant {
+                id: Uuid::parse_str(&id).unwrap_or_default(),
+                tool_id,
+                resource,
+                purpose,
+                granted_at: parse(&granted),
+                expires_at: expires.as_deref().map(parse),
+                revoked_at: revoked.as_deref().map(parse),
+            });
+        }
+        Ok(grants)
+    }
+
+    /// Registra um pedido de aprovação pendente.
+    ///
+    /// # Errors
+    /// Falha de escrita ou de serialização.
+    pub fn create_approval(&self, approval: &ApprovalRequest) -> Result<(), CoreError> {
+        self.db.execute(
+            "INSERT INTO approvals (id, proposal, consequence, state, expires_at)
+             VALUES (?1, ?2, ?3, 'pending', ?4)",
+            params![
+                approval.id.to_string(),
+                serde_json::to_string(approval).unwrap_or_default(),
+                approval.consequence,
+                approval.expires_at.to_rfc3339()
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Marca a decisão do usuário sobre uma aprovação.
+    ///
+    /// # Errors
+    /// Falha de escrita do SQLite.
+    pub fn decide_approval(&self, approval_id: Uuid, approved: bool) -> Result<(), CoreError> {
+        self.db.execute(
+            "UPDATE approvals SET state = ?1, decided_at = ?2 WHERE id = ?3",
+            params![
+                if approved { "approved" } else { "denied" },
+                Utc::now().to_rfc3339(),
+                approval_id.to_string()
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Registra a evidência de um passo executado.
+    ///
+    /// # Errors
+    /// Falha de escrita do SQLite.
+    pub fn record_step(
+        &self,
+        task_id: Uuid,
+        tool_id: &str,
+        summary: &str,
+        state: &str,
+        evidence: &str,
+    ) -> Result<(), CoreError> {
+        let position: i64 = self.db.query_row(
+            "SELECT COALESCE(MAX(position), 0) + 1 FROM task_steps WHERE task_id = ?1",
+            params![task_id.to_string()],
+            |row| row.get(0),
+        )?;
+        self.db.execute(
+            "INSERT INTO task_steps (id, task_id, position, tool_id, summary, state, evidence)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                Uuid::new_v4().to_string(),
+                task_id.to_string(),
+                position,
+                tool_id,
+                summary,
+                state,
+                evidence
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Últimos eventos de auditoria, do mais recente ao mais antigo.
+    ///
+    /// # Errors
+    /// Falha de leitura do SQLite.
+    pub fn recent_audit(&self, limit: i64) -> Result<Vec<AuditEvent>, CoreError> {
+        let mut stmt = self.db.prepare(
+            "SELECT id, occurred_at, actor, action, resource, decision, outcome
+             FROM audit_logs ORDER BY occurred_at DESC, rowid DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, String>(6)?,
+            ))
+        })?;
+        let mut events = Vec::new();
+        for row in rows {
+            let (id, occurred, actor, action, resource, decision, outcome) = row?;
+            events.push(AuditEvent {
+                id: Uuid::parse_str(&id).unwrap_or_default(),
+                occurred_at: chrono::DateTime::parse_from_rfc3339(&occurred)
+                    .map_or_else(|_| Utc::now(), |t| t.with_timezone(&Utc)),
+                actor,
+                action,
+                resource,
+                decision,
+                outcome,
+            });
+        }
+        Ok(events)
     }
 
     /// Quantidade de eventos de auditoria registrados.

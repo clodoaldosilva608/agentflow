@@ -5,7 +5,19 @@ versionamento semântico a partir da primeira release.
 
 ## Não lançado
 
-### Fase 1 — Fundação (em andamento)
+### Fase 2 — Primeira fatia vertical (em andamento)
+
+- Provedor de IA compatível com OpenAI (OpenAI, OpenRouter, Ollama e
+  compatíveis) com chave do usuário no cofre do sistema operacional;
+  provedor simulado identificado para testar sem chave.
+- Planner: objetivo → proposta do modelo → Policy Engine → aprovação humana
+  → execução dentro do escopo → verificação → auditoria.
+- Primeira ferramenta real `files.list` (somente leitura), com recusa de
+  caminho fora do escopo concedido e reverificação da contagem.
+- Tela desktop de provedor e tarefa com cartão de aprovação, resultado
+  verificado e trilha de auditoria.
+
+### Fase 1 — Fundação
 
 - Licença Apache-2.0 publicada (`LICENSE` + `NOTICE`), após aprovação da Fase 0.
 - Monorepo: workspace Rust (`shared-contracts`, `policy-engine`,

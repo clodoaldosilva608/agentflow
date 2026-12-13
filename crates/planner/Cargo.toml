@@ -1,0 +1,24 @@
+[package]
+name = "agentflow-planner"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Planner do AGENTFLOW: objetivo -> proposta do modelo -> política -> aprovação -> execução verificada -> auditoria"
+
+[dependencies]
+agentflow-shared-contracts.workspace = true
+agentflow-policy-engine.workspace = true
+agentflow-tool-registry.workspace = true
+agentflow-agent-core.workspace = true
+agentflow-ai-provider.workspace = true
+agentflow-tool-runtime.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,17 @@
+[package]
+name = "agentflow-ai-provider"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Provedores de IA do AGENTFLOW: cliente compatível com OpenAI (BYOK) e provedor simulado para testes"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+ureq.workspace = true
+
+[lints]
+workspace = true

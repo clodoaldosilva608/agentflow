@@ -1,15 +1,28 @@
 //! Casca desktop do AGENTFLOW (Tauri 2).
 //!
-//! A interface só acessa o núcleo por comandos explícitos. Nesta fundação há
-//! um único comando de leitura: o estado real do Agent Core e do banco local.
+//! A interface só acessa o núcleo por comandos explícitos. A chave do
+//! provedor de IA vive no cofre do sistema operacional (keyring): ela nunca
+//! é gravada no banco, em arquivo ou em log, e nunca volta para a interface.
 
 use std::sync::Mutex;
 
 use agentflow_agent_core::AgentCore;
+use agentflow_ai_provider::{
+    AiProvider, MockProvider, OpenAiCompatibleProvider, ProviderConfig,
+};
+use agentflow_planner::{ExecutionReport, PendingPlan, Planner};
 use serde::Serialize;
 use tauri::{Manager, State};
 
-struct CoreState(Mutex<Option<AgentCore>>);
+const KEYRING_SERVICE: &str = "com.agentflow.desktop";
+const KEYRING_USER: &str = "ai-provider-api-key";
+
+struct AppState {
+    core: Option<AgentCore>,
+    planner: Planner,
+}
+
+type SharedState = Mutex<AppState>;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -20,24 +33,150 @@ struct FoundationStatus {
     core_ready: bool,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProviderConfigView {
+    base_url: String,
+    model: String,
+    has_key: bool,
+}
+
+fn with_core<T>(
+    state: &State<'_, SharedState>,
+    action: impl FnOnce(&AgentCore, &mut Planner) -> Result<T, String>,
+) -> Result<T, String> {
+    let mut guard = state.lock().map_err(|_| "núcleo indisponível".to_owned())?;
+    let AppState { core, planner } = &mut *guard;
+    let core = core
+        .as_ref()
+        .ok_or_else(|| "banco local indisponível".to_owned())?;
+    action(core, planner)
+}
+
+fn stored_config(core: &AgentCore) -> ProviderConfig {
+    let default = ProviderConfig::default();
+    ProviderConfig {
+        base_url: core
+            .get_setting("provider.base_url")
+            .ok()
+            .flatten()
+            .unwrap_or(default.base_url),
+        model: core
+            .get_setting("provider.model")
+            .ok()
+            .flatten()
+            .unwrap_or(default.model),
+    }
+}
+
+fn stored_key() -> Option<String> {
+    keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER)
+        .ok()?
+        .get_password()
+        .ok()
+        .filter(|key| !key.is_empty())
+}
+
 /// Estado real da fundação: versão, fase e schema do banco local aplicado.
 #[tauri::command]
-fn foundation_status(state: State<'_, CoreState>) -> Result<FoundationStatus, String> {
-    let guard = state.0.lock().map_err(|_| "núcleo indisponível".to_owned())?;
-    match guard.as_ref() {
+fn foundation_status(state: State<'_, SharedState>) -> Result<FoundationStatus, String> {
+    let guard = state.lock().map_err(|_| "núcleo indisponível".to_owned())?;
+    match guard.core.as_ref() {
         Some(core) => Ok(FoundationStatus {
             app_version: env!("CARGO_PKG_VERSION").to_owned(),
-            phase: "Fase 1 — Fundação".to_owned(),
+            phase: "Fase 2 — Primeira fatia vertical".to_owned(),
             schema_version: core.schema_version().map_err(|e| e.to_string())?,
             core_ready: true,
         }),
         None => Ok(FoundationStatus {
             app_version: env!("CARGO_PKG_VERSION").to_owned(),
-            phase: "Fase 1 — Fundação".to_owned(),
+            phase: "Fase 2 — Primeira fatia vertical".to_owned(),
             schema_version: 0,
             core_ready: false,
         }),
     }
+}
+
+/// Configuração do provedor (sem a chave, que nunca volta à interface).
+#[tauri::command]
+fn get_provider_config(state: State<'_, SharedState>) -> Result<ProviderConfigView, String> {
+    with_core(&state, |core, _planner| {
+        let config = stored_config(core);
+        Ok(ProviderConfigView {
+            base_url: config.base_url,
+            model: config.model,
+            has_key: stored_key().is_some(),
+        })
+    })
+}
+
+/// Salva URL/modelo no banco e a chave (se informada) no cofre do sistema.
+#[tauri::command]
+fn save_provider_config(
+    state: State<'_, SharedState>,
+    base_url: String,
+    model: String,
+    api_key: Option<String>,
+) -> Result<ProviderConfigView, String> {
+    if let Some(key) = api_key.filter(|key| !key.trim().is_empty()) {
+        keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER)
+            .map_err(|e| format!("cofre do sistema indisponível: {e}"))?
+            .set_password(key.trim())
+            .map_err(|e| format!("não foi possível guardar a chave no cofre: {e}"))?;
+    }
+    with_core(&state, |core, _planner| {
+        core.set_setting("provider.base_url", base_url.trim())
+            .map_err(|e| e.to_string())?;
+        core.set_setting("provider.model", model.trim())
+            .map_err(|e| e.to_string())?;
+        Ok(ProviderConfigView {
+            base_url: base_url.trim().to_owned(),
+            model: model.trim().to_owned(),
+            has_key: stored_key().is_some(),
+        })
+    })
+}
+
+/// Pede ao modelo uma proposta. Nada executa: devolve o plano para aprovação.
+#[tauri::command]
+fn propose_task(
+    state: State<'_, SharedState>,
+    objective: String,
+    folder: String,
+    use_simulated: bool,
+) -> Result<PendingPlan, String> {
+    with_core(&state, |core, planner| {
+        let provider: Box<dyn AiProvider> = if use_simulated {
+            Box::new(MockProvider)
+        } else {
+            let key = stored_key().ok_or_else(|| {
+                "nenhuma chave de provedor no cofre; configure o provedor ou use o simulado"
+                    .to_owned()
+            })?;
+            Box::new(OpenAiCompatibleProvider::new(stored_config(core), key))
+        };
+        planner
+            .propose(core, provider.as_ref(), objective.trim(), folder.trim())
+            .map_err(|e| e.to_string())
+    })
+}
+
+/// Aprova e executa a proposta pendente, com verificação e auditoria.
+#[tauri::command]
+fn approve_task(state: State<'_, SharedState>) -> Result<ExecutionReport, String> {
+    with_core(&state, |core, planner| {
+        planner
+            .approve_and_execute(core)
+            .map_err(|e| e.to_string())
+    })
+}
+
+/// Nega a proposta pendente. Nada executa.
+#[tauri::command]
+fn deny_task(state: State<'_, SharedState>) -> Result<(), String> {
+    with_core(&state, |core, planner| {
+        planner.deny(core).map_err(|e| e.to_string())
+    })
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -47,18 +186,24 @@ pub fn run() {
             // Banco local no diretório de dados do aplicativo. Se a abertura
             // falhar, o app abre mesmo assim e a tela mostra o núcleo como
             // indisponível — nunca finge estar pronto.
-            let core = app
-                .path()
-                .app_data_dir()
-                .ok()
-                .and_then(|dir| {
-                    std::fs::create_dir_all(&dir).ok()?;
-                    AgentCore::open(&dir.join("agentflow.sqlite")).ok()
-                });
-            app.manage(CoreState(Mutex::new(core)));
+            let core = app.path().app_data_dir().ok().and_then(|dir| {
+                std::fs::create_dir_all(&dir).ok()?;
+                AgentCore::open(&dir.join("agentflow.sqlite")).ok()
+            });
+            app.manage(Mutex::new(AppState {
+                core,
+                planner: Planner::new(),
+            }));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![foundation_status])
+        .invoke_handler(tauri::generate_handler![
+            foundation_status,
+            get_provider_config,
+            save_provider_config,
+            propose_task,
+            approve_task,
+            deny_task
+        ])
         .run(tauri::generate_context!())
         .expect("erro ao executar o AGENTFLOW Desktop");
 }
