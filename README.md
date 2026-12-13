@@ -1,5 +1,9 @@
 # AGENTFLOW
 
+<p align="center">
+  <img src="apps/desktop/src-tauri/icons/icon.png" alt="AGENTFLOW" width="120">
+</p>
+
 **Your Device. Your Agent. Your Control.**
 **Seu dispositivo. Seu agente. Seu controle.**
 
@@ -21,26 +25,89 @@ visão completa combina:
 
 ## Status atual — leia antes de qualquer coisa
 
-> **Fase atual: FASE 2 — Primeira fatia vertical (em andamento).** A Fase 0 foi aprovada pelo
-> mantenedor em 2026-12-13, com licença **Apache-2.0**. Ainda **não existe
-> aplicação instalável para usuários finais**: o que existe é a fundação
-> verificável (núcleo Rust, contratos, policy engine, SQLite e tela inicial
-> desktop). As imagens em `docs/design/concepts/` são **conceitos visuais**
-> gerados no Google Stitch, com dados fictícios — não são capturas de um
-> produto funcionando.
+> **Versão atual: v0.9.0 — plano de implementação (Fases 0–12) concluído.**
+> Instaladores desktop são gerados a cada tag para Windows, macOS e Linux
+> (releases em rascunho no GitHub, ainda **não assinadas** — o sistema pode
+> pedir confirmação na primeira abertura). O APK Android de teste é gerado
+> pelo workflow **Android (APK de teste)**. As imagens em
+> `docs/design/concepts/` são **conceitos visuais** do Google Stitch, com
+> dados fictícios — não são capturas do produto.
 
 | Item | Estado |
 | --- | --- |
-| Visão, requisitos e diretrizes | Definidos |
-| Auditoria e arquitetura (Fase 0) | Concluída e aprovada em 2026-12-13 |
-| Design system e telas conceituais | 24 telas no Google Stitch, exportadas e inventariadas |
-| Código da aplicação | Fundação (Fase 1) + provedor de IA, planner e ferramenta `files.list` com aprovação/verificação/auditoria (Fase 2) |
+| Fases 0–12 do plano | Concluídas e mergeadas na `main` com CI verde |
+| Testes | 50 testes Rust + homologação ponta a ponta (`scripts/validate.sh`) |
+| Desktop Windows/macOS/Linux | Instaladores por tag (rascunho, não assinados) |
+| Android | APK debug de teste via workflow; loja pendente de keystore |
+| iOS | Pendente de macOS/Xcode e conta de desenvolvedor |
 | Licença open-source | Apache-2.0 (ver `LICENSE` e `NOTICE`) |
-| Releases | Nenhuma |
 
-O código é licenciado sob a Apache License 2.0. A licença não concede
-direitos sobre a marca AGENTFLOW. Contribuições seguem DCO
-(`git commit -s`), conforme o guia de contribuição.
+## Ícone do aplicativo
+
+<p align="center">
+  <img src="apps/desktop/src-tauri/icons/icon.png" alt="Ícone do AGENTFLOW" width="160">
+</p>
+
+Rede de nós azuis sobre vidro fosco: agentes, dispositivos e a casa
+conectados sob o controle do usuário. É este ícone que aparece na área de
+trabalho, no menu de aplicativos e na tela inicial do celular após a
+instalação (gerado em todos os tamanhos: `.ico`, `.icns` e PNGs).
+
+## Ilustrações
+
+Conceitos visuais das telas (desktop e mobile), criados no Google Stitch:
+
+![Telas desktop conceituais](docs/design/concepts/contact-sheet-desktop.jpg)
+
+![Telas mobile conceituais](docs/design/concepts/contact-sheet-mobile.jpg)
+
+Todas as 23 telas individuais estão em
+[`docs/design/concepts/`](docs/design/concepts/), rotuladas como conceito.
+
+## Passo a passo — instalar e testar
+
+### No computador (Windows, macOS ou Linux)
+
+1. Abra a aba **Releases** do repositório e baixe o instalador da versão
+   mais recente para o seu sistema (`.exe`/`.msi`, `.dmg` ou
+   `.deb`/`.rpm`/`.AppImage`).
+2. Instale normalmente. Como a build ainda não é assinada, o Windows pode
+   mostrar o SmartScreen ("Mais informações" → "Executar assim mesmo") e o
+   macOS pode pedir clique com o botão direito → "Abrir".
+3. Abra o **AGENTFLOW** pelo ícone da rede de nós azuis.
+4. Na tela, configure o **provedor de IA** com a sua chave (fica no cofre
+   do sistema) — ou use o provedor simulado identificado para conhecer o
+   fluxo sem chave.
+5. Peça uma tarefa indicando uma pasta autorizada, confira a proposta e a
+   consequência, **aprove** e veja o resultado verificado e a auditoria.
+6. Opcional: conecte o **Home Assistant** (URL + token de longa duração) e
+   controle dispositivos com estado real confirmado.
+
+### No celular Android (APK de teste)
+
+1. No GitHub, abra **Actions → Android (APK de teste)** e baixe o artefato
+   `agentflow-android-debug-apk` da execução mais recente (ou peça ao
+   mantenedor o arquivo `.apk`).
+2. Transfira o `.apk` para o celular e toque para instalar; o Android vai
+   pedir permissão para instalar de fonte desconhecida — autorize apenas
+   para este arquivo.
+3. Abra o **AGENTFLOW** pelo ícone na tela inicial e teste chat, voz por
+   botão e as telas da casa inteligente.
+
+> iOS ainda não tem binário: exige macOS/Xcode e conta de desenvolvedor
+> Apple. Nada aqui finge o contrário.
+
+### Para desenvolvedores
+
+```bash
+npm ci
+npm run build:desktop        # frontend
+bash scripts/validate.sh     # fmt, clippy, 50 testes, typecheck e build
+```
+
+Detalhes em [`docs/development/setup.md`](docs/development/setup.md),
+[`docs/homologation.md`](docs/homologation.md) e
+[`docs/RELEASING.md`](docs/RELEASING.md).
 
 ## Princípios inegociáveis
 
