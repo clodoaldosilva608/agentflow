@@ -8,8 +8,8 @@ use std::sync::Mutex;
 
 use agentflow_agent_core::AgentCore;
 use agentflow_ai_provider::{
-    AiProvider, MockProvider, OpenAiCompatibleProvider, ProviderConfig, ProviderProfile,
-    ProviderProfiles,
+    detect_provider_from_key, AiProvider, MockProvider, OpenAiCompatibleProvider, ProviderConfig,
+    ProviderProfile, ProviderProfiles,
 };
 use agentflow_planner::{ExecutionReport, PendingPlan, Planner};
 use serde::Serialize;
@@ -261,6 +261,7 @@ fn save_provider_profile(
     base_url: String,
     model: String,
     api_key: Option<String>,
+    activate: Option<bool>,
 ) -> Result<Vec<ProviderProfileView>, String> {
     if base_url.trim().is_empty() || model.trim().is_empty() {
         return Err("informe a URL base e o modelo do provedor".to_owned());
@@ -276,13 +277,28 @@ fn save_provider_profile(
             } else {
                 name.trim().to_owned()
             },
-            provider: provider.trim().to_owned(),
+            // Formato reconhecido manda no provedor quando o formulário
+            // veio como personalizado/vazio (colar a chave configura tudo).
+            provider: {
+                let chosen = provider.trim().to_owned();
+                if chosen.is_empty() || chosen == "custom" {
+                    api_key
+                        .as_deref()
+                        .and_then(detect_provider_from_key)
+                        .map_or(chosen, str::to_owned)
+                } else {
+                    chosen
+                }
+            },
             base_url: base_url.trim().to_owned(),
             model: model.trim().to_owned(),
             active: false,
         };
         let profile_id = profile.id.clone();
         profiles.upsert(profile);
+        if activate.unwrap_or(false) {
+            profiles.set_active(&profile_id);
+        }
         if let Some(key) = api_key.filter(|key| !key.trim().is_empty()) {
             keyring_entry(&format!("ai-provider-key-{profile_id}"))?
                 .set_password(key.trim())
@@ -353,6 +369,7 @@ fn test_provider_profile(state: State<'_, SharedState>, id: String) -> Result<St
             ProviderConfig {
                 base_url: profile.base_url.clone(),
                 model: profile.model.clone(),
+                provider: profile.provider.clone(),
             },
             key,
         );
@@ -402,6 +419,7 @@ fn build_provider(core: &AgentCore, use_simulated: bool) -> Result<Box<dyn AiPro
         ProviderConfig {
             base_url: profile.base_url.clone(),
             model: profile.model.clone(),
+            provider: profile.provider.clone(),
         },
         key,
     )))

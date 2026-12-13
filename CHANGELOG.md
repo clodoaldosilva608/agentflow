@@ -5,6 +5,26 @@ versionamento semântico a partir da primeira release.
 
 ## Não lançado
 
+## 0.9.4 — 2026-12-13
+
+- **Colar a chave configura tudo sozinho**: campo em destaque
+  "Cole sua chave de API" reconhece o provedor pelo formato
+  (Gemini `AQ.…`/`AIza…`, Claude `sk-ant-…`, OpenRouter `sk-or-…`,
+  Groq `gsk_…`, OpenAI `sk-…`), preenche provedor/modelo/URL,
+  salva no cofre, ativa (se marcado) e **testa a conexão
+  automaticamente**, com resultado e orientação claros. Formato
+  desconhecido não bloqueia: salva no provedor selecionado e testa.
+  Espaços/quebras ao colar são removidos.
+- **Correção da autenticação do Gemini**: as chaves novas do Google
+  AI Studio (`AQ.…`) eram rejeitadas como `Authorization: Bearer`
+  no endpoint compatível com OpenAI; agora o Gemini recebe a chave
+  em `x-goog-api-key` (sem Bearer) no chat, no tool calling e no
+  teste de conexão. Demais provedores seguem com Bearer.
+- Modelo padrão do Gemini: `gemini-2.5-flash-lite` (editável). O
+  teste de conexão confere se o modelo configurado está na lista da
+  chave e sugere um modelo disponível quando não está.
+
+
 ## 0.9.3 — 2026-12-13
 
 - **Vários provedores de IA com várias chaves**: perfis múltiplos em

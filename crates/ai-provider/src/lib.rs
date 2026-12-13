@@ -82,6 +82,10 @@ pub struct ProviderConfig {
     /// Ex.: `https://api.openai.com/v1`, `http://localhost:11434/v1` (Ollama).
     pub base_url: String,
     pub model: String,
+    /// Id do provedor (`gemini`, `openai`, …). Define a autenticação:
+    /// o Gemini exige a chave em `x-goog-api-key`, não em Bearer.
+    #[serde(default)]
+    pub provider: String,
 }
 
 impl Default for ProviderConfig {
@@ -89,7 +93,38 @@ impl Default for ProviderConfig {
         Self {
             base_url: "https://api.openai.com/v1".to_owned(),
             model: "gpt-4o-mini".to_owned(),
+            provider: "openai".to_owned(),
         }
+    }
+}
+
+/// Remove espaços/quebras das pontas de uma chave colada. Chave colada
+/// com espaço ou quebra de linha não pode falhar por isso.
+#[must_use]
+pub fn clean_api_key(raw: &str) -> String {
+    raw.trim().to_owned()
+}
+
+/// Reconhece o provedor pelo formato da chave, para a interface
+/// configurar tudo sozinha ao colar. `None` = formato desconhecido
+/// (não bloqueia: o usuário mantém o provedor escolhido/personalizado).
+/// As chaves novas do Google AI Studio começam com `AQ.` (auth keys,
+/// substituindo as antigas `AIza…`) — os dois formatos são Gemini.
+#[must_use]
+pub fn detect_provider_from_key(raw_key: &str) -> Option<&'static str> {
+    let key = raw_key.trim();
+    if key.starts_with("AQ.") || key.starts_with("AIza") {
+        Some("gemini")
+    } else if key.starts_with("sk-ant-") {
+        Some("anthropic")
+    } else if key.starts_with("sk-or-") {
+        Some("openrouter")
+    } else if key.starts_with("gsk_") {
+        Some("groq")
+    } else if key.starts_with("sk-") {
+        Some("openai")
+    } else {
+        None
     }
 }
 
@@ -102,7 +137,40 @@ pub struct OpenAiCompatibleProvider {
 impl OpenAiCompatibleProvider {
     #[must_use]
     pub fn new(config: ProviderConfig, api_key: String) -> Self {
-        Self { config, api_key }
+        Self {
+            config,
+            api_key: {
+                let owned = api_key;
+                clean_api_key(&owned)
+            },
+        }
+    }
+
+    /// É o endpoint do Gemini? As chaves novas do AI Studio (`AQ.…`)
+    /// são rejeitadas como `Authorization: Bearer` no endpoint
+    /// compatível com `OpenAI` ("Multiple authentication credentials
+    /// received" / "Invalid Auth key"); a forma aceita é o header
+    /// `x-goog-api-key`, sem Bearer. Chaves antigas `AIza…` também
+    /// funcionam assim. Os demais provedores usam Bearer (a API
+    /// compatível da Anthropic aceita Bearer, então mantemos um único
+    /// esquema fora do Gemini para não enviar credenciais duplicadas).
+    fn is_gemini(&self) -> bool {
+        self.config.provider == "gemini"
+            || self
+                .config
+                .base_url
+                .contains("generativelanguage.googleapis.com")
+    }
+
+    /// Aplica a autenticação correta do provedor. A chave nunca é logada.
+    fn authorize(&self, request: ureq::Request) -> ureq::Request {
+        if self.api_key.is_empty() {
+            request
+        } else if self.is_gemini() {
+            request.set("x-goog-api-key", &self.api_key)
+        } else {
+            request.set("Authorization", &format!("Bearer {}", self.api_key))
+        }
     }
 }
 
@@ -140,11 +208,7 @@ impl AiProvider for OpenAiCompatibleProvider {
         let request = ureq::post(&url)
             .timeout(std::time::Duration::from_secs(60))
             .set("Content-Type", "application/json");
-        let request = if self.api_key.is_empty() {
-            request
-        } else {
-            request.set("Authorization", &format!("Bearer {}", self.api_key))
-        };
+        let request = self.authorize(request);
         let response = match request.send_json(payload) {
             Ok(response) => response,
             Err(ureq::Error::Status(status, response)) => {
@@ -223,7 +287,7 @@ pub fn provider_presets() -> Vec<ProviderPreset> {
             id: "gemini",
             name: "Google Gemini",
             base_url: "https://generativelanguage.googleapis.com/v1beta/openai/",
-            default_model: "gemini-2.5-flash",
+            default_model: "gemini-2.5-flash-lite",
             key_url: "https://aistudio.google.com/apikey",
             requires_key: true,
         },
@@ -398,31 +462,30 @@ impl OpenAiCompatibleProvider {
         let base = self.config.base_url.trim_end_matches('/');
         let request =
             ureq::get(&format!("{base}/models")).timeout(std::time::Duration::from_secs(30));
-        let request = if self.api_key.is_empty() {
-            request
-        } else {
-            request.set("Authorization", &format!("Bearer {}", self.api_key))
-        };
+        let request = self.authorize(request);
         match request.call() {
             Ok(response) => {
-                let count = response
+                let models: Vec<String> = response
                     .into_json::<serde_json::Value>()
                     .ok()
                     .and_then(|body| {
                         body.get("data")
                             .and_then(serde_json::Value::as_array)
-                            .map(Vec::len)
-                    });
-                Ok(match count {
-                    Some(total) => format!(
-                        "Conexão OK: o provedor aceitou a chave e listou {total} modelo(s). Modelo configurado: {}.",
-                        self.config.model
-                    ),
-                    None => format!(
-                        "Conexão OK: o provedor respondeu. Modelo configurado: {}.",
-                        self.config.model
-                    ),
-                })
+                            .map(|items| {
+                                items
+                                    .iter()
+                                    .filter_map(|item| {
+                                        item.get("id").and_then(serde_json::Value::as_str).map(
+                                            |id| {
+                                                id.strip_prefix("models/").unwrap_or(id).to_owned()
+                                            },
+                                        )
+                                    })
+                                    .collect()
+                            })
+                    })
+                    .unwrap_or_default();
+                Ok(self.models_message(&models))
             }
             Err(ureq::Error::Status(status, response)) if status == 404 || status == 405 => {
                 let _ = response.into_string();
@@ -438,6 +501,37 @@ impl OpenAiCompatibleProvider {
         }
     }
 
+    /// Mensagem do teste a partir da lista de modelos: confirma a chave
+    /// e avisa se o modelo configurado não está disponível para ela
+    /// (projetos novos do Gemini podem não ter todos os modelos),
+    /// sugerindo um modelo da própria lista retornada.
+    fn models_message(&self, models: &[String]) -> String {
+        if models.is_empty() {
+            return format!(
+                "Conexão OK: o provedor aceitou a chave. Modelo configurado: {}.",
+                self.config.model
+            );
+        }
+        if models.iter().any(|model| model == &self.config.model) {
+            format!(
+                "Conexão OK: o provedor aceitou a chave, listou {} modelo(s) e o modelo {} está disponível.",
+                models.len(),
+                self.config.model
+            )
+        } else {
+            let suggestion = models
+                .iter()
+                .find(|model| model.contains("flash-lite"))
+                .or_else(|| models.iter().find(|model| model.contains("flash")))
+                .unwrap_or(&models[0]);
+            format!(
+                "Conexão OK: o provedor aceitou a chave e listou {} modelo(s), mas o modelo {} não aparece na lista desta chave. Sugestão disponível: {suggestion} — troque o modelo no perfil se o chat falhar.",
+                models.len(),
+                self.config.model
+            )
+        }
+    }
+
     fn test_via_chat(&self) -> Result<String, ProviderError> {
         let url = format!(
             "{}/chat/completions",
@@ -446,11 +540,7 @@ impl OpenAiCompatibleProvider {
         let request = ureq::post(&url)
             .timeout(std::time::Duration::from_secs(30))
             .set("Content-Type", "application/json");
-        let request = if self.api_key.is_empty() {
-            request
-        } else {
-            request.set("Authorization", &format!("Bearer {}", self.api_key))
-        };
+        let request = self.authorize(request);
         let payload = serde_json::json!({
             "model": self.config.model,
             "messages": [{"role": "user", "content": "ping"}],
@@ -673,6 +763,7 @@ mod tests {
             ProviderConfig {
                 base_url: format!("http://{addr}/v1"),
                 model: "modelo-teste".to_owned(),
+                provider: String::new(),
             },
             "chave-de-teste".to_owned(),
         );
@@ -783,12 +874,98 @@ mod tests {
             ProviderConfig {
                 base_url: format!("http://{addr}/v1"),
                 model: "modelo-teste".to_owned(),
+                provider: String::new(),
             },
             "chave-de-teste".to_owned(),
         );
         let message = provider.test_connection().unwrap();
         handle.join().unwrap();
         assert!(message.contains("2 modelo(s)"), "{message}");
+        assert!(message.contains("não aparece na lista"), "{message}");
+        assert!(message.contains("Sugestão disponível: m1"), "{message}");
         assert!(!message.contains("chave-de-teste"));
+    }
+    #[test]
+    fn deteccao_de_provedor_pelo_formato_da_chave() {
+        // Chaves fictícias, só para o formato — nenhuma é real.
+        assert_eq!(detect_provider_from_key("AQ.ficticia123"), Some("gemini"));
+        assert_eq!(detect_provider_from_key("AIzaFicticia123"), Some("gemini"));
+        assert_eq!(
+            detect_provider_from_key("sk-ant-ficticia"),
+            Some("anthropic")
+        );
+        assert_eq!(
+            detect_provider_from_key("sk-or-ficticia"),
+            Some("openrouter")
+        );
+        assert_eq!(detect_provider_from_key("gsk_ficticia"), Some("groq"));
+        assert_eq!(detect_provider_from_key("sk-ficticia"), Some("openai"));
+        assert_eq!(
+            detect_provider_from_key("  AQ.com-espacos\n"),
+            Some("gemini")
+        );
+        assert_eq!(detect_provider_from_key("formato-desconhecido"), None);
+        assert_eq!(detect_provider_from_key(""), None);
+        assert_eq!(clean_api_key("  chave \n"), "chave");
+    }
+
+    /// Servidor local que captura os headers e responde um chat mínimo.
+    fn capture_headers() -> (String, std::thread::JoinHandle<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buffer = [0_u8; 8192];
+            let read = stream.read(&mut buffer).unwrap();
+            let request = String::from_utf8_lossy(&buffer[..read]).into_owned();
+            let body = "{\"choices\":[{\"message\":{\"content\":\"ok\"}}]}";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+            request
+        });
+        (format!("http://{addr}/v1"), handle)
+    }
+
+    #[test]
+    fn gemini_usa_x_goog_api_key_sem_bearer() {
+        let (base_url, handle) = capture_headers();
+        let provider = OpenAiCompatibleProvider::new(
+            ProviderConfig {
+                base_url,
+                model: "gemini-2.5-flash-lite".to_owned(),
+                provider: "gemini".to_owned(),
+            },
+            "  AQ.chave-ficticia\n".to_owned(),
+        );
+        provider.chat(&[ChatMessage::user("oi")], &[]).unwrap();
+        let request = handle.join().unwrap().to_lowercase();
+        assert!(
+            request.contains("x-goog-api-key: aq.chave-ficticia"),
+            "{request}"
+        );
+        assert!(!request.contains("authorization"), "{request}");
+    }
+
+    #[test]
+    fn openai_usa_bearer_sem_x_goog() {
+        let (base_url, handle) = capture_headers();
+        let provider = OpenAiCompatibleProvider::new(
+            ProviderConfig {
+                base_url,
+                model: "gpt-4o-mini".to_owned(),
+                provider: "openai".to_owned(),
+            },
+            "sk-chave-ficticia".to_owned(),
+        );
+        provider.chat(&[ChatMessage::user("oi")], &[]).unwrap();
+        let request = handle.join().unwrap().to_lowercase();
+        assert!(
+            request.contains("authorization: bearer sk-chave-ficticia"),
+            "{request}"
+        );
+        assert!(!request.contains("x-goog-api-key"), "{request}");
     }
 }
