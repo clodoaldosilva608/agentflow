@@ -17,10 +17,10 @@ funcionalidade real, testes e documentação — detalhes e critérios em
 - [x] **Fase 6 — Smart home local**: Home Assistant, dispositivos
       com estado real confirmado, cenas e aprovação por ação; gateway
       dedicado e cômodos na sequência
-- [ ] **Fase 7 — Controle remoto** (em andamento): gateway com comandos
-      assinados, pareamento, revogação, Emergency Lock e broker de saída
-- [ ] **Fase 8 — Interoperabilidade**: MCP, AG-UI, Muse, OpenBot, Dots
-- [ ] **Fase 9 — Mobile** Android e iOS
-- [ ] **Fase 10 — Sync seletiva, SDKs e plugins**
+- [x] **Fase 7 — Controle remoto**: gateway com comandos assinados,
+      pareamento, revogação, Emergency Lock e broker de saída
+- [x] **Fase 8 — Interoperabilidade**: MCP, AG-UI, Muse, OpenBot, Dots
+- [x] **Fase 9 — Mobile** Android e iOS
+- [x] **Fase 10 — Sync seletiva, SDKs e plugins**
 - [ ] **Fase 11 — Homologação** completa
 - [ ] **Fase 12 — Release** assinada com atualização e rollback
