@@ -14,7 +14,7 @@ protocols, and an extensible ecosystem of plugins and community contributions.
 
 ## Current status
 
-> **Phase 1 — Foundation (in progress).** Phase 0 was approved by the
+> **Phase 2 — First vertical slice (in progress).** Phase 0 was approved by the
 > maintainer on 2026-12-13 under the **Apache-2.0** license. There is **no
 > end-user installable application yet**: what exists is the verifiable
 > foundation (Rust core, contracts, policy engine, SQLite and the desktop

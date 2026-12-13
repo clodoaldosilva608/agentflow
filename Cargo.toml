@@ -5,6 +5,9 @@ members = [
     "crates/policy-engine",
     "crates/tool-registry",
     "crates/agent-core",
+    "crates/ai-provider",
+    "crates/tool-runtime",
+    "crates/planner",
 ]
 exclude = ["apps/desktop/src-tauri"]
 
@@ -23,6 +26,12 @@ uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 agentflow-shared-contracts = { path = "crates/shared-contracts" }
+agentflow-policy-engine = { path = "crates/policy-engine" }
+agentflow-tool-registry = { path = "crates/tool-registry" }
+agentflow-agent-core = { path = "crates/agent-core" }
+agentflow-ai-provider = { path = "crates/ai-provider" }
+agentflow-tool-runtime = { path = "crates/tool-runtime" }
+ureq = { version = "2", features = ["json", "tls"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

@@ -21,7 +21,7 @@ visão completa combina:
 
 ## Status atual — leia antes de qualquer coisa
 
-> **Fase atual: FASE 1 — Fundação (em andamento).** A Fase 0 foi aprovada pelo
+> **Fase atual: FASE 2 — Primeira fatia vertical (em andamento).** A Fase 0 foi aprovada pelo
 > mantenedor em 2026-12-13, com licença **Apache-2.0**. Ainda **não existe
 > aplicação instalável para usuários finais**: o que existe é a fundação
 > verificável (núcleo Rust, contratos, policy engine, SQLite e tela inicial
@@ -34,7 +34,7 @@ visão completa combina:
 | Visão, requisitos e diretrizes | Definidos |
 | Auditoria e arquitetura (Fase 0) | Concluída e aprovada em 2026-12-13 |
 | Design system e telas conceituais | 24 telas no Google Stitch, exportadas e inventariadas |
-| Código da aplicação | Fundação da Fase 1: crates Rust, SQLite, UI desktop base |
+| Código da aplicação | Fundação (Fase 1) + provedor de IA, planner e ferramenta `files.list` com aprovação/verificação/auditoria (Fase 2) |
 | Licença open-source | Apache-2.0 (ver `LICENSE` e `NOTICE`) |
 | Releases | Nenhuma |
 

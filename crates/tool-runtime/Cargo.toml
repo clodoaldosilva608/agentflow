@@ -1,0 +1,17 @@
+[package]
+name = "agentflow-tool-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Runtime de ferramentas do AGENTFLOW: executa somente ferramentas registradas, dentro do escopo concedido, com verificação"
+
+[dependencies]
+agentflow-shared-contracts.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

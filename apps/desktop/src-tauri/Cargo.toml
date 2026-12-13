@@ -16,5 +16,9 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 agentflow-agent-core = { path = "../../../crates/agent-core" }
+agentflow-ai-provider = { path = "../../../crates/ai-provider" }
+agentflow-planner = { path = "../../../crates/planner" }
+serde_json = "1"
+keyring = "3"
 
 [workspace]
