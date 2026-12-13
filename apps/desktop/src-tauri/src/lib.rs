@@ -16,6 +16,7 @@ use tauri::{Manager, State};
 
 const KEYRING_SERVICE: &str = "com.agentflow.desktop";
 const KEYRING_USER: &str = "ai-provider-api-key";
+const KEYRING_HOME_USER: &str = "home-assistant-token";
 
 struct AppState {
     core: Option<AgentCore>,
@@ -409,6 +410,137 @@ fn notify(app: tauri::AppHandle, title: String, body: String) -> Result<(), Stri
         .map_err(|e| e.to_string())
 }
 
+
+fn home_client(core: &AgentCore) -> Result<agentflow_smart_home::HomeAssistantClient, String> {
+    let base_url = core
+        .get_setting("home.base_url")
+        .map_err(|e| e.to_string())?
+        .unwrap_or_else(|| agentflow_smart_home::HomeConfig::default().base_url);
+    let token = keyring::Entry::new(KEYRING_SERVICE, KEYRING_HOME_USER)
+        .ok()
+        .and_then(|entry| entry.get_password().ok())
+        .filter(|token| !token.is_empty())
+        .ok_or_else(|| "token do Home Assistant não configurado".to_owned())?;
+    Ok(agentflow_smart_home::HomeAssistantClient::new(
+        agentflow_smart_home::HomeConfig { base_url },
+        token,
+    ))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HomeConfigView {
+    base_url: String,
+    has_token: bool,
+    version: Option<String>,
+}
+
+/// Configuração da casa (sem o token) e teste de conexão.
+#[tauri::command]
+fn get_home_config(state: State<'_, SharedState>) -> Result<HomeConfigView, String> {
+    with_core(&state, |core, _planner| {
+        let base_url = core
+            .get_setting("home.base_url")
+            .map_err(|e| e.to_string())?
+            .unwrap_or_else(|| agentflow_smart_home::HomeConfig::default().base_url);
+        let version = home_client(core).and_then(|client| {
+            client.ping().map_err(|e| e.to_string())
+        }).ok();
+        Ok(HomeConfigView {
+            has_token: version.is_some()
+                || keyring::Entry::new(KEYRING_SERVICE, KEYRING_HOME_USER)
+                    .ok()
+                    .and_then(|entry| entry.get_password().ok())
+                    .is_some_and(|token| !token.is_empty()),
+            base_url,
+            version,
+        })
+    })
+}
+
+/// Salva URL do Home Assistant e token (no cofre do sistema).
+#[tauri::command]
+fn save_home_config(
+    state: State<'_, SharedState>,
+    base_url: String,
+    token: Option<String>,
+) -> Result<HomeConfigView, String> {
+    if let Some(token) = token.filter(|token| !token.trim().is_empty()) {
+        keyring::Entry::new(KEYRING_SERVICE, KEYRING_HOME_USER)
+            .map_err(|e| format!("cofre do sistema indisponível: {e}"))?
+            .set_password(token.trim())
+            .map_err(|e| format!("não foi possível guardar o token no cofre: {e}"))?;
+    }
+    with_core(&state, |core, planner| {
+        core.set_setting("home.base_url", base_url.trim())
+            .map_err(|e| e.to_string())?;
+        if let Ok(client) = home_client(core) {
+            planner.set_home(client);
+        }
+        Ok(HomeConfigView {
+            base_url: base_url.trim().to_owned(),
+            has_token: true,
+            version: home_client(core)
+                .and_then(|client| client.ping().map_err(|e| e.to_string()))
+                .ok(),
+        })
+    })
+}
+
+/// Dispositivos da casa com estado real.
+#[tauri::command]
+fn list_home_devices(
+    state: State<'_, SharedState>,
+) -> Result<Vec<agentflow_smart_home::Device>, String> {
+    with_core(&state, |core, planner| {
+        let client = home_client(core)?;
+        let devices = client.list_devices().map_err(|e| e.to_string())?;
+        planner.set_home(client);
+        Ok(devices)
+    })
+}
+
+/// Propõe ligar/desligar um dispositivo (aprovação humana em seguida).
+#[tauri::command]
+fn propose_home_action(
+    state: State<'_, SharedState>,
+    entity_id: String,
+    on: bool,
+) -> Result<PendingPlan, String> {
+    with_core(&state, |core, planner| {
+        planner.set_home(home_client(core)?);
+        planner
+            .propose_action(
+                core,
+                &format!("{} {}", if on { "Ligar" } else { "Desligar" }, entity_id),
+                agentflow_smart_home::HOME_SET_ID,
+                serde_json::json!({ "entity_id": entity_id, "on": on }),
+                &entity_id,
+            )
+            .map_err(|e| e.to_string())
+    })
+}
+
+/// Propõe ativar uma cena.
+#[tauri::command]
+fn propose_home_scene(
+    state: State<'_, SharedState>,
+    entity_id: String,
+) -> Result<PendingPlan, String> {
+    with_core(&state, |core, planner| {
+        planner.set_home(home_client(core)?);
+        planner
+            .propose_action(
+                core,
+                &format!("Ativar cena {entity_id}"),
+                agentflow_smart_home::HOME_SCENE_ID,
+                serde_json::json!({ "entity_id": entity_id }),
+                &entity_id,
+            )
+            .map_err(|e| e.to_string())
+    })
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -446,7 +578,12 @@ pub fn run() {
             delete_routine,
             run_routine,
             list_tasks,
-            notify
+            notify,
+            get_home_config,
+            save_home_config,
+            list_home_devices,
+            propose_home_action,
+            propose_home_scene
         ])
         .run(tauri::generate_context!())
         .expect("erro ao executar o AGENTFLOW Desktop");

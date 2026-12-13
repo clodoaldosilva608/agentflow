@@ -31,7 +31,8 @@ const ROADMAP = [
   { phase: "Fase 0", label: "Auditoria e planejamento", state: "concluída" },
   { phase: "Fase 1", label: "Fundação: monorepo, contratos, SQLite, UI base", state: "concluída" },
   { phase: "Fase 2", label: "Provedor de IA, planner e primeira ferramenta real", state: "concluída" },
-  { phase: "Fase 5", label: "Assistente: chat, voz por botão, rotinas e notificações", state: "em andamento" },
+  { phase: "Fase 5", label: "Assistente: chat, voz por botão, rotinas e notificações", state: "concluída" },
+  { phase: "Fase 6", label: "Casa inteligente local com Home Assistant", state: "em andamento" },
   { phase: "Fase 5", label: "Assistente por voz e texto", state: "planejada" },
   { phase: "Fase 6–7", label: "Casa inteligente e controle remoto seguro", state: "planejada" },
   { phase: "Fase 8", label: "Interoperabilidade MCP, AG-UI, Muse, OpenBot e Dots", state: "planejada" },
@@ -88,6 +89,10 @@ export function App() {
   const [routines, setRoutines] = useState<{ id: string; name: string; objective: string; folder: string; schedule: string; enabled: boolean }[]>([]);
   const [routineName, setRoutineName] = useState("");
   const [tasks, setTasks] = useState<{ id: string; objective: string; state: string }[]>([]);
+  const [homeUrl, setHomeUrl] = useState("http://homeassistant.local:8123");
+  const [homeToken, setHomeToken] = useState("");
+  const [homeVersion, setHomeVersion] = useState<string | null>(null);
+  const [devices, setDevices] = useState<{ entityId: string; name: string; domain: string; state: string; available: boolean }[]>([]);
   const [activity, setActivity] = useState<{ messages: [string, string][]; audit: { id: string; actor: string; action: string; decision: string; outcome: string }[] } | null>(null);
 
   const refreshPanels = async () => {
@@ -202,7 +207,7 @@ export function App() {
         <nav>
           <span className="nav-item nav-item-active">Central de comando</span>
           <span className="nav-item nav-item-disabled" aria-disabled="true">
-            Casa inteligente <em>Fase 6</em>
+            Casa inteligente <em>nesta tela</em>
           </span>
           <span className="nav-item nav-item-disabled" aria-disabled="true">
             Agentes conectados <em>Fase 8</em>
@@ -387,6 +392,59 @@ export function App() {
           )}
         </section>
 
+
+
+        <section className="card" aria-label="Casa inteligente">
+          <h2>Casa inteligente</h2>
+          <p className="muted">
+            Integração local com o Home Assistant. O token de longa duração fica
+            no cofre do sistema. Ligar/desligar passa pela sua aprovação e o
+            estado real é confirmado depois do comando — nunca presumido.
+            Fechaduras e alarmes não são controlados nesta fase.
+            {homeVersion ? ` Conectado (Home Assistant ${homeVersion}).` : " Ainda não conectado."}
+          </p>
+          <div className="form-grid">
+            <label>URL do Home Assistant<input value={homeUrl} onChange={(e) => setHomeUrl(e.target.value)} /></label>
+            <label>Token de longa duração<input type="password" value={homeToken} onChange={(e) => setHomeToken(e.target.value)} placeholder="cole o token (fica no cofre)" autoComplete="off" /></label>
+          </div>
+          <div className="actions">
+            <button className="btn" disabled={busy} onClick={() => run(async () => {
+              const saved = await invoke<{ baseUrl: string; hasToken: boolean; version: string | null }>("save_home_config", { baseUrl: homeUrl, token: homeToken || null });
+              setHomeToken(""); setHomeVersion(saved.version);
+              setNotice(saved.version ? `Home Assistant conectado (versão ${saved.version}).` : "Configuração salva, mas o Home Assistant não respondeu. Confira URL, rede local e token.");
+            })}>Salvar e testar conexão</button>
+            <button className="btn" disabled={busy} onClick={() => run(async () => {
+              setDevices(await invoke("list_home_devices"));
+            })}>Listar dispositivos</button>
+          </div>
+          <ul className="files">
+            {devices.map((device) => (
+              <li key={device.entityId}>
+                <span>{device.domain === "scene" ? "🎬" : device.state === "on" ? "💡" : "⚪"} {device.name}
+                  <span className="muted"> · {device.entityId} · {device.available ? device.state : "indisponível"}</span>
+                </span>
+                {device.domain === "scene" ? (
+                  <button className="btn" disabled={busy || !device.available} onClick={() => run(async () => {
+                    setReport(null);
+                    setPlan(await invoke<PendingPlan>("propose_home_scene", { entityId: device.entityId }));
+                  })}>Ativar</button>
+                ) : (
+                  <span className="actions">
+                    <button className="btn" disabled={busy || !device.available || device.state === "on"} onClick={() => run(async () => {
+                      setReport(null);
+                      setPlan(await invoke<PendingPlan>("propose_home_action", { entityId: device.entityId, on: true }));
+                    })}>Ligar</button>
+                    <button className="btn" disabled={busy || !device.available || device.state === "off"} onClick={() => run(async () => {
+                      setReport(null);
+                      setPlan(await invoke<PendingPlan>("propose_home_action", { entityId: device.entityId, on: false }));
+                    })}>Desligar</button>
+                  </span>
+                )}
+              </li>
+            ))}
+            {devices.length === 0 && <li className="muted">Nenhum dispositivo listado ainda.</li>}
+          </ul>
+        </section>
 
         <section className="card" aria-label="Memória e segurança">
           <h2>Memória contextual</h2>
