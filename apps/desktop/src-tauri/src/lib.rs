@@ -541,6 +541,176 @@ fn propose_home_scene(
     })
 }
 
+
+fn load_gateway(core: &AgentCore) -> Result<agentflow_gateway::Gateway, String> {
+    let devices: Vec<agentflow_gateway::PairedDevice> = core
+        .get_setting("gateway.devices")
+        .map_err(|e| e.to_string())?
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+    let mut gateway = agentflow_gateway::Gateway::new(devices);
+    let locked = core
+        .get_setting("gateway.emergency_lock")
+        .map_err(|e| e.to_string())?
+        .is_some_and(|value| value == "on");
+    gateway.set_emergency_lock(locked);
+    Ok(gateway)
+}
+
+fn save_gateway(core: &AgentCore, gateway: &agentflow_gateway::Gateway) -> Result<(), String> {
+    let raw = serde_json::to_string(gateway.devices()).map_err(|e| e.to_string())?;
+    core.set_setting("gateway.devices", &raw)
+        .map_err(|e| e.to_string())?;
+    core.set_setting(
+        "gateway.emergency_lock",
+        if gateway.emergency_lock() { "on" } else { "off" },
+    )
+    .map_err(|e| e.to_string())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GatewayView {
+    devices: Vec<agentflow_gateway::PairedDevice>,
+    emergency_lock: bool,
+    broker_url: String,
+}
+
+fn gateway_view(core: &AgentCore) -> Result<GatewayView, String> {
+    let gateway = load_gateway(core)?;
+    Ok(GatewayView {
+        devices: gateway.devices().to_vec(),
+        emergency_lock: gateway.emergency_lock(),
+        broker_url: core
+            .get_setting("gateway.broker_url")
+            .map_err(|e| e.to_string())?
+            .unwrap_or_default(),
+    })
+}
+
+#[tauri::command]
+fn get_gateway(state: State<'_, SharedState>) -> Result<GatewayView, String> {
+    with_core(&state, |core, _planner| gateway_view(core))
+}
+
+/// Pareia um dispositivo pela chave pública dele (confirmada pelo usuário).
+#[tauri::command]
+fn pair_device(
+    state: State<'_, SharedState>,
+    name: String,
+    public_key_hex: String,
+    allow_control: bool,
+    allow_critical: bool,
+) -> Result<GatewayView, String> {
+    let key = public_key_hex.trim().to_lowercase();
+    if key.len() != 64 || !key.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err("chave pública inválida: esperados 64 caracteres hexadecimais".to_owned());
+    }
+    with_core(&state, |core, _planner| {
+        let mut gateway = load_gateway(core)?;
+        let mut scopes = vec![agentflow_gateway::Scope::HomeRead];
+        if allow_control {
+            scopes.push(agentflow_gateway::Scope::HomeControl);
+        }
+        if allow_critical {
+            scopes.push(agentflow_gateway::Scope::HomeCritical);
+        }
+        gateway.pair(agentflow_gateway::PairedDevice {
+            id: name.trim().to_lowercase().replace(' ', "-"),
+            name: name.trim().to_owned(),
+            public_key_hex: key,
+            scopes,
+            revoked: false,
+        });
+        save_gateway(core, &gateway)?;
+        gateway_view(core)
+    })
+}
+
+#[tauri::command]
+fn revoke_device(state: State<'_, SharedState>, id: String) -> Result<GatewayView, String> {
+    with_core(&state, |core, _planner| {
+        let mut gateway = load_gateway(core)?;
+        gateway.revoke(&id);
+        save_gateway(core, &gateway)?;
+        gateway_view(core)
+    })
+}
+
+#[tauri::command]
+fn set_emergency_lock(
+    state: State<'_, SharedState>,
+    on: bool,
+) -> Result<GatewayView, String> {
+    with_core(&state, |core, _planner| {
+        let mut gateway = load_gateway(core)?;
+        gateway.set_emergency_lock(on);
+        save_gateway(core, &gateway)?;
+        gateway_view(core)
+    })
+}
+
+/// Busca comandos no broker (conexão de saída), verifica assinatura/escopo/
+/// validade/anti-replay e transforma o primeiro válido em proposta local
+/// aguardando aprovação. Sem broker configurado, erro claro.
+#[tauri::command]
+fn poll_remote_commands(
+    state: State<'_, SharedState>,
+    broker_url: String,
+) -> Result<Option<PendingPlan>, String> {
+    with_core(&state, |core, planner| {
+        let url = broker_url.trim().to_owned();
+        if url.is_empty() {
+            return Err("configure a URL do broker (substituível/auto-hospedável)".to_owned());
+        }
+        core.set_setting("gateway.broker_url", &url)
+            .map_err(|e| e.to_string())?;
+        let mut gateway = load_gateway(core)?;
+        let commands = gateway.poll_broker(&url).map_err(|e| e.to_string())?;
+        for command in commands {
+            match gateway.verify(&command) {
+                Ok(()) => {
+                    save_gateway(core, &gateway)?;
+                    if let Ok(client) = home_client(core) {
+                        planner.set_home(client);
+                    }
+                    let resource = command
+                        .parameters
+                        .get("entity_id")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("casa")
+                        .to_owned();
+                    let plan = planner
+                        .propose_action(
+                            core,
+                            &format!(
+                                "Comando remoto de {}: {}",
+                                command.device_id, command.tool_id
+                            ),
+                            &command.tool_id,
+                            command.parameters.clone(),
+                            &resource,
+                        )
+                        .map_err(|e| e.to_string())?;
+                    return Ok(Some(plan));
+                }
+                Err(error) => {
+                    let _ = core.record_audit(&agentflow_shared_contracts::AuditEvent {
+                        id: uuid::Uuid::new_v4(),
+                        actor: command.device_id.clone(),
+                        tool_id: command.tool_id.clone(),
+                        resource: "remoto".to_owned(),
+                        decision: "deny".to_owned(),
+                        outcome: error.to_string(),
+                        created_at: chrono::Utc::now(),
+                    });
+                }
+            }
+        }
+        Ok(None)
+    })
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -583,7 +753,12 @@ pub fn run() {
             save_home_config,
             list_home_devices,
             propose_home_action,
-            propose_home_scene
+            propose_home_scene,
+            get_gateway,
+            pair_device,
+            revoke_device,
+            set_emergency_lock,
+            poll_remote_commands
         ])
         .run(tauri::generate_context!())
         .expect("erro ao executar o AGENTFLOW Desktop");
