@@ -178,7 +178,14 @@ fn load_profiles(core: &AgentCore) -> Result<ProviderProfiles, String> {
         .get_setting("provider.profiles")
         .map_err(|e| e.to_string())?
     {
-        if let Ok(profiles) = serde_json::from_str::<ProviderProfiles>(&raw) {
+        if let Ok(mut profiles) = serde_json::from_str::<ProviderProfiles>(&raw) {
+            // Migração suave do Gemini para a API nativa: perfil antigo
+            // (endpoint /openai, modelo aposentado) é corrigido ao
+            // carregar e persistido — o usuário só toca em Testar.
+            // A chave guardada não é tocada.
+            if profiles.normalize() {
+                save_profiles(core, &profiles)?;
+            }
             return Ok(profiles);
         }
     }
@@ -344,7 +351,7 @@ fn save_provider_config(
 ) -> Result<ProviderConfigView, String> {
     with_core(&state, |core, _planner| {
         let mut profiles = load_profiles(core)?;
-        let profile = match profiles.active() {
+        let mut profile = match profiles.active() {
             Some(active) => ProviderProfile {
                 base_url: base_url.trim().to_owned(),
                 model: model.trim().to_owned(),
@@ -359,15 +366,18 @@ fn save_provider_config(
                 active: false,
             },
         };
+        profile.normalize();
         let id = profile.id.clone();
+        let view_base_url = profile.base_url.clone();
+        let view_model = profile.model.clone();
         profiles.upsert(profile);
         if let Some(key) = api_key.filter(|key| !key.trim().is_empty()) {
             set_secret(&format!("ai-provider-key-{id}"), key.trim())?;
         }
         save_profiles(core, &profiles)?;
         Ok(ProviderConfigView {
-            base_url: base_url.trim().to_owned(),
-            model: model.trim().to_owned(),
+            base_url: view_base_url,
+            model: view_model,
             has_key: key_for_profile(&id).is_some(),
         })
     })
@@ -453,7 +463,7 @@ fn save_provider_profile(
             }
             storage = method.label().to_owned();
         }
-        let profile = ProviderProfile {
+        let mut profile = ProviderProfile {
             id: profile_id.clone(),
             name: if name.trim().is_empty() {
                 existing
@@ -467,6 +477,7 @@ fn save_provider_profile(
             model: model.trim().to_owned(),
             active: false,
         };
+        profile.normalize();
         profiles.upsert(profile);
         if activate.unwrap_or(false) {
             profiles.set_active(&profile_id);

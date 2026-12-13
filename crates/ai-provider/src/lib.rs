@@ -2,9 +2,14 @@
 //!
 //! O núcleo não depende de um fornecedor: qualquer API compatível com o
 //! formato `OpenAI` de *chat completions* com *tool calling* funciona
-//! (`OpenAI`, `OpenRouter`, `Ollama`, `LM Studio` e compatíveis). A chave é do
-//! usuário (BYOK), fica no cofre do sistema operacional e só é entregue a
-//! este cliente no momento da chamada — nunca é gravada no banco ou em log.
+//! (`OpenAI`, `OpenRouter`, `Ollama`, `LM Studio` e compatíveis). O
+//! `Google Gemini` usa a **API nativa** (`generateContent` +
+//! `functionDeclarations`, chave em `x-goog-api-key`): o endpoint
+//! compatível com `OpenAI` do Google exige `Authorization`, que as chaves
+//! novas do AI Studio (`AQ.…`) não podem usar — a chamada era recusada
+//! com "Missing or invalid Authorization header". A chave é do usuário
+//! (BYOK), fica no cofre do aparelho e só é entregue a este cliente no
+//! momento da chamada — nunca é gravada no banco ou em log.
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -82,8 +87,9 @@ pub struct ProviderConfig {
     /// Ex.: `https://api.openai.com/v1`, `http://localhost:11434/v1` (Ollama).
     pub base_url: String,
     pub model: String,
-    /// Id do provedor (`gemini`, `openai`, …). Define a autenticação:
-    /// o Gemini exige a chave em `x-goog-api-key`, não em Bearer.
+    /// Id do provedor (`gemini`, `openai`, …). Define o protocolo: o
+    /// Gemini usa a API nativa com a chave em `x-goog-api-key`; os
+    /// demais, *chat completions* com Bearer.
     #[serde(default)]
     pub provider: String,
 }
@@ -103,6 +109,47 @@ impl Default for ProviderConfig {
 #[must_use]
 pub fn clean_api_key(raw: &str) -> String {
     raw.trim().to_owned()
+}
+
+/// Base da API **nativa** do Gemini (sem o sufixo `/openai` do endpoint
+/// compatível, que não aceita as chaves novas `AQ.…`).
+pub const GEMINI_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
+/// Modelo padrão do Gemini. O anterior (`gemini-2.5-flash-lite`) deixou
+/// de estar disponível para usuários novos; o próprio Google orienta
+/// usar este.
+pub const GEMINI_DEFAULT_MODEL: &str = "gemini-3.5-flash-lite";
+const GEMINI_RETIRED_MODEL: &str = "gemini-2.5-flash-lite";
+
+/// Este perfil/configuração é do Gemini? Pelo id do provedor ou pela
+/// URL oficial — assim perfil antigo/personalizado apontando para o
+/// Google também usa a API nativa.
+#[must_use]
+pub fn is_gemini(provider: &str, base_url: &str) -> bool {
+    provider == "gemini" || base_url.contains("generativelanguage.googleapis.com")
+}
+
+/// Normaliza um perfil Gemini antigo para a API nativa: remove o
+/// sufixo `/openai` da URL e troca o modelo aposentado pelo padrão
+/// atual. Devolve `(base_url, model)` novos; fora do Gemini, devolve
+/// os valores intactos. Não mexe na chave (ela nem passa por aqui).
+#[must_use]
+pub fn normalize_gemini(provider: &str, base_url: &str, model: &str) -> (String, String) {
+    if !is_gemini(provider, base_url) {
+        return (base_url.to_owned(), model.to_owned());
+    }
+    let trimmed = base_url.trim().trim_end_matches('/');
+    let base = trimmed.strip_suffix("/openai").unwrap_or(trimmed);
+    let base = if base.is_empty() {
+        GEMINI_BASE_URL.to_owned()
+    } else {
+        base.to_owned()
+    };
+    let model = if model.trim() == GEMINI_RETIRED_MODEL {
+        GEMINI_DEFAULT_MODEL.to_owned()
+    } else {
+        model.to_owned()
+    };
+    (base, model)
 }
 
 /// Reconhece o provedor pelo formato da chave, para a interface
@@ -136,7 +183,12 @@ pub struct OpenAiCompatibleProvider {
 
 impl OpenAiCompatibleProvider {
     #[must_use]
-    pub fn new(config: ProviderConfig, api_key: String) -> Self {
+    pub fn new(mut config: ProviderConfig, api_key: String) -> Self {
+        // Perfil Gemini antigo (endpoint /openai, modelo aposentado)
+        // funciona sem o usuário reconfigurar nada.
+        let (base_url, model) = normalize_gemini(&config.provider, &config.base_url, &config.model);
+        config.base_url = base_url;
+        config.model = model;
         Self {
             config,
             api_key: {
@@ -146,20 +198,19 @@ impl OpenAiCompatibleProvider {
         }
     }
 
-    /// É o endpoint do Gemini? As chaves novas do AI Studio (`AQ.…`)
-    /// são rejeitadas como `Authorization: Bearer` no endpoint
-    /// compatível com `OpenAI` ("Multiple authentication credentials
-    /// received" / "Invalid Auth key"); a forma aceita é o header
-    /// `x-goog-api-key`, sem Bearer. Chaves antigas `AIza…` também
-    /// funcionam assim. Os demais provedores usam Bearer (a API
-    /// compatível da Anthropic aceita Bearer, então mantemos um único
-    /// esquema fora do Gemini para não enviar credenciais duplicadas).
     fn is_gemini(&self) -> bool {
-        self.config.provider == "gemini"
-            || self
-                .config
-                .base_url
-                .contains("generativelanguage.googleapis.com")
+        is_gemini(&self.config.provider, &self.config.base_url)
+    }
+
+    /// Erro HTTP legível e curto: extrai `error.message` do JSON do
+    /// provedor (sem despejar o corpo cru na tela) e remove qualquer
+    /// eco da chave.
+    fn http_error(&self, status: u16, body: &str) -> ProviderError {
+        ProviderError::Http {
+            status,
+            body: extract_error_message(body)
+                .map_or_else(|| self.scrub(body), |message| self.scrub(&message)),
+        }
     }
 
     /// Aplica a autenticação correta do provedor. A chave nunca é logada.
@@ -180,6 +231,9 @@ impl AiProvider for OpenAiCompatibleProvider {
         messages: &[ChatMessage],
         tools: &[ToolDefinition],
     ) -> Result<ChatResponse, ProviderError> {
+        if self.is_gemini() {
+            return self.chat_gemini_native(messages, tools);
+        }
         let url = format!(
             "{}/chat/completions",
             self.config.base_url.trim_end_matches('/')
@@ -212,10 +266,7 @@ impl AiProvider for OpenAiCompatibleProvider {
         let response = match request.send_json(payload) {
             Ok(response) => response,
             Err(ureq::Error::Status(status, response)) => {
-                return Err(ProviderError::Http {
-                    status,
-                    body: response.into_string().unwrap_or_default(),
-                });
+                return Err(self.http_error(status, &response.into_string().unwrap_or_default()));
             }
             Err(ureq::Error::Transport(transport)) => {
                 return Err(ProviderError::Network(transport.to_string()));
@@ -226,6 +277,236 @@ impl AiProvider for OpenAiCompatibleProvider {
             .map_err(|e| ProviderError::InvalidResponse(e.to_string()))?;
         parse_chat_response(&body)
     }
+}
+
+/// Nome de função aceito pelo Gemini: letras, números, `_` e `-`
+/// (sem ponto). `files.list` vira `files_list` na ida e volta ao
+/// nome original na resposta, pelo mapa das ferramentas oferecidas.
+fn gemini_function_name(name: &str) -> String {
+    name.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// Converte um JSON Schema simples para o formato do Gemini: tipos em
+/// maiúsculas (`OBJECT`, `STRING`, …) e só as chaves que a API aceita.
+fn gemini_schema(schema: &serde_json::Value) -> serde_json::Value {
+    let Some(object) = schema.as_object() else {
+        return serde_json::json!({ "type": "OBJECT", "properties": {} });
+    };
+    let mut out = serde_json::Map::new();
+    let kind = object
+        .get("type")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("object")
+        .to_uppercase();
+    out.insert("type".to_owned(), serde_json::json!(kind));
+    if let Some(description) = object.get("description") {
+        out.insert("description".to_owned(), description.clone());
+    }
+    if let Some(properties) = object
+        .get("properties")
+        .and_then(serde_json::Value::as_object)
+    {
+        let converted: serde_json::Map<String, serde_json::Value> = properties
+            .iter()
+            .map(|(key, value)| (key.clone(), gemini_schema(value)))
+            .collect();
+        out.insert(
+            "properties".to_owned(),
+            serde_json::Value::Object(converted),
+        );
+    }
+    if let Some(required) = object.get("required") {
+        out.insert("required".to_owned(), required.clone());
+    }
+    if let Some(items) = object.get("items") {
+        out.insert("items".to_owned(), gemini_schema(items));
+    }
+    if let Some(values) = object.get("enum") {
+        out.insert("enum".to_owned(), values.clone());
+    }
+    serde_json::Value::Object(out)
+}
+
+/// Extrai a mensagem curta de um corpo de erro JSON (`error.message`,
+/// inclusive no formato em lista do Google). `None` se não houver.
+fn extract_error_message(body: &str) -> Option<String> {
+    let parsed: serde_json::Value = serde_json::from_str(body).ok()?;
+    let root = parsed
+        .as_array()
+        .and_then(|items| items.first())
+        .unwrap_or(&parsed);
+    root.get("error")?
+        .get("message")?
+        .as_str()
+        .map(str::to_owned)
+}
+
+impl OpenAiCompatibleProvider {
+    /// Chat pela API nativa do Gemini:
+    /// `POST {base}/models/{model}:generateContent`, chave só em
+    /// `x-goog-api-key` (sem `Authorization` — é o que as chaves novas
+    /// `AQ.…` exigem). Ferramentas vão como `functionDeclarations` e
+    /// voltam como `functionCall`, mapeadas ao nome original.
+    fn chat_gemini_native(
+        &self,
+        messages: &[ChatMessage],
+        tools: &[ToolDefinition],
+    ) -> Result<ChatResponse, ProviderError> {
+        let base = self.config.base_url.trim_end_matches('/');
+        let model = self
+            .config
+            .model
+            .trim()
+            .strip_prefix("models/")
+            .unwrap_or(self.config.model.trim());
+        let url = format!("{base}/models/{model}:generateContent");
+
+        let system_text: Vec<&str> = messages
+            .iter()
+            .filter(|message| message.role == "system")
+            .map(|message| message.content.as_str())
+            .collect();
+        let contents: Vec<serde_json::Value> = messages
+            .iter()
+            .filter(|message| message.role != "system")
+            .map(|message| {
+                serde_json::json!({
+                    "role": if message.role == "assistant" { "model" } else { "user" },
+                    "parts": [{ "text": message.content }],
+                })
+            })
+            .collect();
+        let mut payload = serde_json::json!({
+            "contents": if contents.is_empty() {
+                vec![serde_json::json!({"role": "user", "parts": [{"text": ""}]})]
+            } else {
+                contents
+            },
+            "generationConfig": { "temperature": 0.7, "maxOutputTokens": 2048 },
+        });
+        if !system_text.is_empty() {
+            payload["systemInstruction"] = serde_json::json!({
+                "parts": [{ "text": system_text.join("\n\n") }],
+            });
+        }
+        if !tools.is_empty() {
+            let declarations: Vec<serde_json::Value> = tools
+                .iter()
+                .map(|tool| {
+                    let mut declaration = serde_json::json!({
+                        "name": gemini_function_name(&tool.name),
+                        "description": tool.description,
+                    });
+                    let schema = gemini_schema(&tool.parameters);
+                    let has_properties = schema
+                        .get("properties")
+                        .and_then(serde_json::Value::as_object)
+                        .is_some_and(|properties| !properties.is_empty());
+                    if has_properties {
+                        declaration["parameters"] = schema;
+                    }
+                    declaration
+                })
+                .collect();
+            payload["tools"] = serde_json::json!([{ "functionDeclarations": declarations }]);
+            payload["toolConfig"] = serde_json::json!({
+                "functionCallingConfig": { "mode": "AUTO" },
+            });
+        }
+
+        let request = ureq::post(&url)
+            .timeout(std::time::Duration::from_secs(60))
+            .set("Content-Type", "application/json");
+        let request = self.authorize(request);
+        let response = match request.send_json(payload) {
+            Ok(response) => response,
+            Err(ureq::Error::Status(status, response)) => {
+                return Err(self.http_error(status, &response.into_string().unwrap_or_default()));
+            }
+            Err(ureq::Error::Transport(transport)) => {
+                return Err(ProviderError::Network(transport.to_string()));
+            }
+        };
+        let body: serde_json::Value = response
+            .into_json()
+            .map_err(|e| ProviderError::InvalidResponse(e.to_string()))?;
+        parse_gemini_response(&body, tools)
+    }
+}
+
+fn parse_gemini_response(
+    body: &serde_json::Value,
+    tools: &[ToolDefinition],
+) -> Result<ChatResponse, ProviderError> {
+    if let Some(reason) = body
+        .get("promptFeedback")
+        .and_then(|feedback| feedback.get("blockReason"))
+        .and_then(serde_json::Value::as_str)
+    {
+        return Err(ProviderError::InvalidResponse(format!(
+            "o Gemini bloqueou a resposta ({reason})"
+        )));
+    }
+    let candidate = body
+        .get("candidates")
+        .and_then(|candidates| candidates.get(0))
+        .ok_or_else(|| {
+            ProviderError::InvalidResponse("resposta do Gemini sem candidates".to_owned())
+        })?;
+    let parts = candidate
+        .get("content")
+        .and_then(|content| content.get("parts"))
+        .and_then(serde_json::Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut text = String::new();
+    let mut tool_calls = Vec::new();
+    for part in &parts {
+        if let Some(chunk) = part.get("text").and_then(serde_json::Value::as_str) {
+            text.push_str(chunk);
+        }
+        if let Some(call) = part.get("functionCall") {
+            let called = call
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default();
+            // Volta ao nome original da ferramenta (files_list -> files.list).
+            let name = tools
+                .iter()
+                .find(|tool| gemini_function_name(&tool.name) == called)
+                .map_or_else(|| called.to_owned(), |tool| tool.name.clone());
+            let arguments = call
+                .get("args")
+                .cloned()
+                .unwrap_or_else(|| serde_json::json!({}));
+            if !name.is_empty() {
+                tool_calls.push(ToolCall { name, arguments });
+            }
+        }
+    }
+    let text = if text.trim().is_empty() {
+        None
+    } else {
+        Some(text)
+    };
+    if text.is_none() && tool_calls.is_empty() {
+        let finish = candidate
+            .get("finishReason")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("sem conteúdo");
+        return Err(ProviderError::InvalidResponse(format!(
+            "o Gemini não devolveu texto nem proposta de ferramenta ({finish})"
+        )));
+    }
+    Ok(ChatResponse { text, tool_calls })
 }
 
 fn parse_chat_response(body: &serde_json::Value) -> Result<ChatResponse, ProviderError> {
@@ -265,8 +546,8 @@ fn parse_chat_response(body: &serde_json::Value) -> Result<ChatResponse, Provide
 }
 
 /// Preset de provedor conhecido: preenche URL/modelo na interface e aponta
-/// a página oficial onde o usuário gera a própria chave. Todos falam o
-/// formato compatível com `OpenAI` de *chat completions*.
+/// a página oficial onde o usuário gera a própria chave. O Gemini usa a
+/// API nativa; os demais, o formato compatível com `OpenAI`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProviderPreset {
     pub id: &'static str,
@@ -286,8 +567,8 @@ pub fn provider_presets() -> Vec<ProviderPreset> {
         ProviderPreset {
             id: "gemini",
             name: "Google Gemini",
-            base_url: "https://generativelanguage.googleapis.com/v1beta/openai/",
-            default_model: "gemini-2.5-flash-lite",
+            base_url: GEMINI_BASE_URL,
+            default_model: GEMINI_DEFAULT_MODEL,
             key_url: "https://aistudio.google.com/apikey",
             requires_key: true,
         },
@@ -357,6 +638,22 @@ pub struct ProviderProfile {
 }
 
 impl ProviderProfile {
+    /// Migração suave do Gemini para a API nativa (URL sem `/openai`,
+    /// modelo aposentado trocado). `true` se algo mudou — a casca
+    /// persiste de volta. A chave, no cofre, não é tocada.
+    pub fn normalize(&mut self) -> bool {
+        let mut changed = false;
+        if is_gemini(&self.provider, &self.base_url) && self.provider != "gemini" {
+            "gemini".clone_into(&mut self.provider);
+            changed = true;
+        }
+        let (base_url, model) = normalize_gemini(&self.provider, &self.base_url, &self.model);
+        changed |= base_url != self.base_url || model != self.model;
+        self.base_url = base_url;
+        self.model = model;
+        changed
+    }
+
     /// Este perfil pode funcionar sem chave no cofre? Só provedor local
     /// (Ollama ou URL em `localhost`/`127.0.0.1`).
     #[must_use]
@@ -380,18 +677,23 @@ impl ProviderProfiles {
     /// casca desktop — aqui só entram os dados não secretos.
     #[must_use]
     pub fn from_legacy(id: String, base_url: String, model: String) -> Self {
-        let provider = provider_presets()
-            .into_iter()
-            .find(|preset| {
-                !preset.base_url.is_empty()
-                    && base_url.trim_end_matches('/') == preset.base_url.trim_end_matches('/')
-            })
-            .map_or_else(|| "custom".to_owned(), |preset| preset.id.to_owned());
+        // URL antiga do Gemini (endpoint /openai) também é Gemini.
+        let provider = if base_url.contains("generativelanguage.googleapis.com") {
+            "gemini".to_owned()
+        } else {
+            provider_presets()
+                .into_iter()
+                .find(|preset| {
+                    !preset.base_url.is_empty()
+                        && base_url.trim_end_matches('/') == preset.base_url.trim_end_matches('/')
+                })
+                .map_or_else(|| "custom".to_owned(), |preset| preset.id.to_owned())
+        };
         let name = provider_presets()
             .into_iter()
             .find(|preset| preset.id == provider)
             .map_or_else(|| "Provedor".to_owned(), |preset| preset.name.to_owned());
-        Self {
+        let mut profiles = Self {
             profiles: vec![ProviderProfile {
                 id,
                 name,
@@ -400,7 +702,19 @@ impl ProviderProfiles {
                 model,
                 active: true,
             }],
+        };
+        profiles.normalize();
+        profiles
+    }
+
+    /// Normaliza todos os perfis (migração do Gemini). `true` se
+    /// algum mudou e a coleção deve ser persistida de volta.
+    pub fn normalize(&mut self) -> bool {
+        let mut changed = false;
+        for profile in &mut self.profiles {
+            changed |= profile.normalize();
         }
+        changed
     }
 
     #[must_use]
@@ -492,10 +806,12 @@ impl ProviderProfiles {
 }
 
 impl OpenAiCompatibleProvider {
-    /// Teste real e mínimo de conexão/chave: `GET {base}/models`; se o
-    /// provedor não expõe esse endpoint (404/405), tenta um *chat
-    /// completion* de 1 token. Devolve mensagem legível; a chave nunca
-    /// aparece no retorno nem no erro.
+    /// Teste real e mínimo de conexão/chave: `GET {base}/models` (no
+    /// Gemini, API nativa com `x-goog-api-key`, conferindo se o modelo
+    /// configurado está na lista da chave); provedor compatível sem
+    /// esse endpoint (404/405) cai para um *chat completion* de 1
+    /// token. Devolve mensagem legível; a chave nunca aparece no
+    /// retorno nem no erro.
     ///
     /// # Errors
     /// Rede ou recusa HTTP do provedor (ex.: chave inválida → 401/403).
@@ -506,36 +822,47 @@ impl OpenAiCompatibleProvider {
         let request = self.authorize(request);
         match request.call() {
             Ok(response) => {
-                let models: Vec<String> = response
-                    .into_json::<serde_json::Value>()
-                    .ok()
-                    .and_then(|body| {
-                        body.get("data")
-                            .and_then(serde_json::Value::as_array)
-                            .map(|items| {
-                                items
-                                    .iter()
-                                    .filter_map(|item| {
-                                        item.get("id").and_then(serde_json::Value::as_str).map(
-                                            |id| {
-                                                id.strip_prefix("models/").unwrap_or(id).to_owned()
-                                            },
-                                        )
+                let body = response.into_json::<serde_json::Value>().ok();
+                let models = body.as_ref().map_or_else(Vec::new, |body| {
+                    // Gemini nativo: {"models":[{"name":"models/…",
+                    // "supportedGenerationMethods":["generateContent"]}]}.
+                    // Compatível: {"data":[{"id":"…"}]}.
+                    let items = body
+                        .get("models")
+                        .and_then(serde_json::Value::as_array)
+                        .or_else(|| body.get("data").and_then(serde_json::Value::as_array));
+                    items.map_or_else(Vec::new, |items| {
+                        items
+                            .iter()
+                            .filter(|item| {
+                                item.get("supportedGenerationMethods")
+                                    .and_then(serde_json::Value::as_array)
+                                    .is_none_or(|methods| {
+                                        methods.iter().any(|method| {
+                                            method.as_str() == Some("generateContent")
+                                        })
                                     })
-                                    .collect()
                             })
+                            .filter_map(|item| {
+                                item.get("name")
+                                    .or_else(|| item.get("id"))
+                                    .and_then(serde_json::Value::as_str)
+                                    .map(|id| id.strip_prefix("models/").unwrap_or(id).to_owned())
+                            })
+                            .collect()
                     })
-                    .unwrap_or_default();
+                });
                 Ok(self.models_message(&models))
             }
-            Err(ureq::Error::Status(status, response)) if status == 404 || status == 405 => {
+            Err(ureq::Error::Status(status, response))
+                if !self.is_gemini() && (status == 404 || status == 405) =>
+            {
                 let _ = response.into_string();
                 self.test_via_chat()
             }
-            Err(ureq::Error::Status(status, response)) => Err(ProviderError::Http {
-                status,
-                body: self.scrub(&response.into_string().unwrap_or_default()),
-            }),
+            Err(ureq::Error::Status(status, response)) => {
+                Err(self.http_error(status, &response.into_string().unwrap_or_default()))
+            }
             Err(ureq::Error::Transport(transport)) => {
                 Err(ProviderError::Network(transport.to_string()))
             }
@@ -562,7 +889,8 @@ impl OpenAiCompatibleProvider {
         } else {
             let suggestion = models
                 .iter()
-                .find(|model| model.contains("flash-lite"))
+                .find(|model| model.as_str() == GEMINI_DEFAULT_MODEL)
+                .or_else(|| models.iter().find(|model| model.contains("flash-lite")))
                 .or_else(|| models.iter().find(|model| model.contains("flash")))
                 .unwrap_or(&models[0]);
             format!(
@@ -592,24 +920,23 @@ impl OpenAiCompatibleProvider {
                 "Conexão OK: o modelo {} respondeu ao teste.",
                 self.config.model
             )),
-            Err(ureq::Error::Status(status, response)) => Err(ProviderError::Http {
-                status,
-                body: self.scrub(&response.into_string().unwrap_or_default()),
-            }),
+            Err(ureq::Error::Status(status, response)) => {
+                Err(self.http_error(status, &response.into_string().unwrap_or_default()))
+            }
             Err(ureq::Error::Transport(transport)) => {
                 Err(ProviderError::Network(transport.to_string()))
             }
         }
     }
 
-    /// Remove qualquer eco da chave e limita o tamanho do corpo de erro.
+    /// Remove qualquer eco da chave e limita o tamanho do erro.
     fn scrub(&self, body: &str) -> String {
         let cleaned = if self.api_key.is_empty() {
             body.to_owned()
         } else {
             body.replace(&self.api_key, "[chave omitida]")
         };
-        cleaned.chars().take(300).collect()
+        cleaned.chars().take(200).collect()
     }
 }
 
@@ -887,6 +1214,8 @@ mod tests {
         assert_eq!(active.provider, "gemini");
         assert_eq!(active.name, "Google Gemini");
         assert!(active.active);
+        // URL antiga /openai migra para a API nativa.
+        assert_eq!(active.base_url, GEMINI_BASE_URL);
         // URL desconhecida vira perfil personalizado, sem perder dados.
         let custom = ProviderProfiles::from_legacy(
             "legado-2".to_owned(),
@@ -972,16 +1301,39 @@ mod tests {
         assert_eq!(clean_api_key("  chave \n"), "chave");
     }
 
-    /// Servidor local que captura os headers e responde um chat mínimo.
-    fn capture_headers() -> (String, std::thread::JoinHandle<String>) {
+    /// Servidor local que captura a requisição inteira e responde o
+    /// corpo dado (simula a API do provedor, sem rede externa).
+    fn capture_request(body: &'static str) -> (String, std::thread::JoinHandle<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let handle = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            let mut buffer = [0_u8; 8192];
-            let read = stream.read(&mut buffer).unwrap();
-            let request = String::from_utf8_lossy(&buffer[..read]).into_owned();
-            let body = "{\"choices\":[{\"message\":{\"content\":\"ok\"}}]}";
+            // Lê até o fim do corpo (Content-Length): uma leitura só
+            // pode vir parcial e deixar o teste instável.
+            let mut raw = Vec::new();
+            let mut buffer = [0_u8; 4096];
+            loop {
+                let read = stream.read(&mut buffer).unwrap();
+                if read == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&buffer[..read]);
+                let text = String::from_utf8_lossy(&raw);
+                if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                    let length = head
+                        .lines()
+                        .find_map(|line| {
+                            line.to_lowercase()
+                                .strip_prefix("content-length:")
+                                .and_then(|value| value.trim().parse::<usize>().ok())
+                        })
+                        .unwrap_or(0);
+                    if body.len() >= length {
+                        break;
+                    }
+                }
+            }
+            let request = String::from_utf8_lossy(&raw).into_owned();
             let response = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
                 body.len()
@@ -989,27 +1341,174 @@ mod tests {
             stream.write_all(response.as_bytes()).unwrap();
             request
         });
-        (format!("http://{addr}/v1"), handle)
+        (format!("http://{addr}"), handle)
+    }
+
+    fn capture_headers() -> (String, std::thread::JoinHandle<String>) {
+        let (base, handle) = capture_request("{\"choices\":[{\"message\":{\"content\":\"ok\"}}]}");
+        (format!("{base}/v1"), handle)
     }
 
     #[test]
-    fn gemini_usa_x_goog_api_key_sem_bearer() {
-        let (base_url, handle) = capture_headers();
+    fn gemini_nativo_texto_com_x_goog_sem_authorization() {
+        let (base, handle) = capture_request(
+            "{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"Olá!\"}]},\"finishReason\":\"STOP\"}]}",
+        );
+        // Perfil antigo: endpoint /openai e modelo aposentado — a
+        // normalização tem de levar à API nativa com o modelo novo.
         let provider = OpenAiCompatibleProvider::new(
             ProviderConfig {
-                base_url,
+                base_url: format!("{base}/v1beta/openai/"),
                 model: "gemini-2.5-flash-lite".to_owned(),
                 provider: "gemini".to_owned(),
             },
             "  AQ.chave-ficticia\n".to_owned(),
         );
-        provider.chat(&[ChatMessage::user("oi")], &[]).unwrap();
-        let request = handle.join().unwrap().to_lowercase();
+        let response = provider
+            .chat(
+                &[ChatMessage::system("Seja breve."), ChatMessage::user("oi")],
+                &[],
+            )
+            .unwrap();
+        assert_eq!(response.text.as_deref(), Some("Olá!"));
+        let request = handle.join().unwrap();
+        let lower = request.to_lowercase();
         assert!(
-            request.contains("x-goog-api-key: aq.chave-ficticia"),
+            request.starts_with("POST /v1beta/models/gemini-3.5-flash-lite:generateContent"),
             "{request}"
         );
-        assert!(!request.contains("authorization"), "{request}");
+        assert!(
+            lower.contains("x-goog-api-key: aq.chave-ficticia"),
+            "{request}"
+        );
+        assert!(!lower.contains("authorization"), "{request}");
+        assert!(request.contains("systemInstruction"), "{request}");
+        assert!(request.contains("\"contents\""), "{request}");
+    }
+
+    #[test]
+    fn gemini_nativo_function_call_mapeia_nome_da_ferramenta() {
+        let (base, handle) = capture_request(
+            "{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"functionCall\":{\"name\":\"files_list\",\"args\":{\"path\":\"/tmp\"},\"id\":\"abc\"},\"thoughtSignature\":\"xyz\"}]},\"finishReason\":\"STOP\"}]}",
+        );
+        let provider = OpenAiCompatibleProvider::new(
+            ProviderConfig {
+                base_url: format!("{base}/v1beta"),
+                model: GEMINI_DEFAULT_MODEL.to_owned(),
+                provider: "gemini".to_owned(),
+            },
+            "AQ.chave-ficticia".to_owned(),
+        );
+        let tools = vec![ToolDefinition {
+            name: "files.list".to_owned(),
+            description: "Lista arquivos".to_owned(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": { "path": { "type": "string" } },
+                "required": ["path"]
+            }),
+        }];
+        let response = provider
+            .chat(&[ChatMessage::user("liste /tmp")], &tools)
+            .unwrap();
+        assert_eq!(response.tool_calls.len(), 1);
+        assert_eq!(response.tool_calls[0].name, "files.list");
+        assert_eq!(response.tool_calls[0].arguments["path"], "/tmp");
+        let request = handle.join().unwrap();
+        assert!(request.contains("functionDeclarations"), "{request}");
+        assert!(request.contains("\"name\":\"files_list\""), "{request}");
+        assert!(request.contains("\"type\":\"OBJECT\""), "{request}");
+        assert!(request.contains("\"type\":\"STRING\""), "{request}");
+    }
+
+    #[test]
+    fn gemini_teste_de_conexao_lista_modelos_nativos() {
+        let (base, handle) = capture_request(
+            "{\"models\":[{\"name\":\"models/gemini-3.5-flash-lite\",\"supportedGenerationMethods\":[\"generateContent\"]},{\"name\":\"models/gemini-3.5-flash\",\"supportedGenerationMethods\":[\"generateContent\"]},{\"name\":\"models/text-embedding\",\"supportedGenerationMethods\":[\"embedContent\"]}]}",
+        );
+        let provider = OpenAiCompatibleProvider::new(
+            ProviderConfig {
+                base_url: format!("{base}/v1beta/openai/"),
+                model: "gemini-2.5-flash-lite".to_owned(),
+                provider: "gemini".to_owned(),
+            },
+            "AQ.chave-ficticia".to_owned(),
+        );
+        let message = provider.test_connection().unwrap();
+        let request = handle.join().unwrap();
+        assert!(request.starts_with("GET /v1beta/models"), "{request}");
+        assert!(
+            request
+                .to_lowercase()
+                .contains("x-goog-api-key: aq.chave-ficticia"),
+            "{request}"
+        );
+        assert!(
+            !request.to_lowercase().contains("authorization"),
+            "{request}"
+        );
+        assert!(message.contains("Conexão OK"), "{message}");
+        assert!(
+            message.contains("gemini-3.5-flash-lite está disponível"),
+            "{message}"
+        );
+        assert!(!message.contains("chave-ficticia"));
+    }
+
+    #[test]
+    fn gemini_teste_sugere_modelo_quando_configurado_indisponivel() {
+        let (base, _handle) = capture_request(
+            "{\"models\":[{\"name\":\"models/gemini-3.5-flash\",\"supportedGenerationMethods\":[\"generateContent\"]},{\"name\":\"models/gemini-3.5-flash-lite\",\"supportedGenerationMethods\":[\"generateContent\"]}]}",
+        );
+        let provider = OpenAiCompatibleProvider::new(
+            ProviderConfig {
+                base_url: format!("{base}/v1beta"),
+                model: "modelo-que-nao-existe".to_owned(),
+                provider: "gemini".to_owned(),
+            },
+            "AQ.chave-ficticia".to_owned(),
+        );
+        let message = provider.test_connection().unwrap();
+        assert!(message.contains("não aparece na lista"), "{message}");
+        assert!(
+            message.contains("Sugestão disponível: gemini-3.5-flash-lite"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn normalizacao_do_perfil_gemini_antigo() {
+        let mut profiles = ProviderProfiles::default();
+        profiles.upsert(ProviderProfile {
+            id: "g".to_owned(),
+            name: "Google Gemini".to_owned(),
+            provider: "gemini".to_owned(),
+            base_url: "https://generativelanguage.googleapis.com/v1beta/openai/".to_owned(),
+            model: "gemini-2.5-flash-lite".to_owned(),
+            active: false,
+        });
+        profiles.upsert(profile("o", "openai"));
+        assert!(profiles.normalize());
+        let gemini = &profiles.profiles[0];
+        assert_eq!(gemini.base_url, GEMINI_BASE_URL);
+        assert_eq!(gemini.model, GEMINI_DEFAULT_MODEL);
+        // Idempotente e sem tocar nos demais provedores.
+        assert!(!profiles.normalize());
+        assert_eq!(profiles.profiles[1].model, "modelo");
+        // Modelo escolhido pelo usuário (não aposentado) é preservado.
+        let (base, model) = normalize_gemini("gemini", GEMINI_BASE_URL, "gemini-3.5-flash");
+        assert_eq!(base, GEMINI_BASE_URL);
+        assert_eq!(model, "gemini-3.5-flash");
+    }
+
+    #[test]
+    fn erro_http_vira_mensagem_curta_sem_json_cru() {
+        let body = "[{\"error\":{\"code\":400,\"message\":\"Missing or invalid Authorization header.\",\"status\":\"INVALID_ARGUMENT\"}}]";
+        assert_eq!(
+            extract_error_message(body).as_deref(),
+            Some("Missing or invalid Authorization header.")
+        );
+        assert_eq!(extract_error_message("sem json"), None);
     }
 
     #[test]
