@@ -19,9 +19,10 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
-      - name: Android SDK e NDK
-        uses: android-actions/setup-android@v3
-      - run: sdkmanager "platforms;android-34" "build-tools;34.0.0" "ndk;26.1.10909125"
+      - name: Android SDK e NDK (pré-instalados no runner)
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;34.0.0" "ndk;26.1.10909125"
       - uses: actions/setup-node@v4
         with:
           node-version: 22
