@@ -5,6 +5,26 @@ versionamento semântico a partir da primeira release.
 
 ## Não lançado
 
+## 0.9.8 — 2026-12-13
+
+- **O chat e a voz agora executam tarefas reais, com aprovação**: peça
+  "abre meu navegador", "pesquisa preço do café", "abre o site…",
+  "abre mapas rota para…", "liga para…", "manda WhatsApp…" ou "abre o
+  e-mail…" e a IA propõe a ferramenta; o cartão mostra a consequência
+  exata e **só executa depois que você aprova**. Sem aprovação, nada
+  acontece; o Kill Switch bloqueia propostas e execuções; por voz, a
+  aprovação continua sendo na tela.
+- Novas ferramentas `system.open_url`, `system.web_search`,
+  `system.open_maps`, `system.call`, `system.whatsapp` e
+  `system.email`, com validação no núcleo: só endereços https/http
+  (esquemas como `javascript:`, `file:` e `intent:` são recusados),
+  número e e-mail validados, consulta codificada. Quem abre no
+  aparelho é o plugin oficial de abertura do Tauri; a verificação
+  honesta é "o sistema aceitou abrir o destino", registrada em
+  auditoria com proposta, aprovação e execução.
+- O provedor simulado também propõe essas ações a partir de pedidos
+  simples em português, para testar o fluxo sem chave.
+
 ## 0.9.7 — 2026-12-13
 
 - **Google Gemini pela API nativa** (`generateContent` +

@@ -1044,6 +1044,126 @@ impl AiProvider for MockProvider {
                 }],
             });
         }
+        // Ações system.* a partir de pedidos simples em pt-BR (chat/voz).
+        let action = |name: &str, text: String, arguments: serde_json::Value| {
+            has_tool(name).then(|| ChatResponse {
+                text: Some(text),
+                tool_calls: vec![ToolCall {
+                    name: name.to_owned(),
+                    arguments,
+                }],
+            })
+        };
+        let digits: String = objective.chars().filter(char::is_ascii_digit).collect();
+        if lower.contains("whatsapp") || lower.contains("whats") {
+            let message = objective
+                .split("dizendo")
+                .nth(1)
+                .or_else(|| objective.split("mensagem").nth(1))
+                .map(|rest| rest.trim().trim_matches('"').to_owned())
+                .filter(|value| !value.is_empty());
+            if let Some(response) = action(
+                "system.whatsapp",
+                "Posso abrir o WhatsApp para você — aprove no cartão para executar.".to_owned(),
+                serde_json::json!({
+                    "number": if digits.len() >= 8 { Some(digits.clone()) } else { None },
+                    "message": message,
+                }),
+            ) {
+                return Ok(response);
+            }
+        }
+        if (lower.contains("ligue") || lower.contains("liga para") || lower.contains("ligar"))
+            && digits.len() >= 8
+        {
+            if let Some(response) = action(
+                "system.call",
+                "Posso abrir o discador nesse número — confira e aprove para executar.".to_owned(),
+                serde_json::json!({ "number": digits }),
+            ) {
+                return Ok(response);
+            }
+        }
+        if lower.contains("e-mail") || lower.contains("email") {
+            let to = objective
+                .split_whitespace()
+                .find(|token| token.contains('@'))
+                .map(|token| token.trim_matches(|c: char| ",.;".contains(c)).to_owned());
+            if let Some(response) = action(
+                "system.email",
+                "Posso abrir o e-mail para você — aprove no cartão para executar.".to_owned(),
+                serde_json::json!({ "to": to }),
+            ) {
+                return Ok(response);
+            }
+        }
+        if lower.contains("mapa") || lower.contains("rota para") || lower.contains("como chegar") {
+            let query = ["rota para", "mapas", "mapa", "como chegar"]
+                .iter()
+                .find_map(|key| lower.split(key).nth(1))
+                .map(|rest| rest.trim().trim_start_matches(['a', 'o', ' ']).to_owned())
+                .filter(|value| value.len() > 2)
+                .unwrap_or_else(|| objective.clone());
+            if let Some(response) = action(
+                "system.open_maps",
+                "Posso abrir os mapas para você — aprove no cartão para executar.".to_owned(),
+                serde_json::json!({ "query": query }),
+            ) {
+                return Ok(response);
+            }
+        }
+        let url_token = objective
+            .split_whitespace()
+            .find(|token| {
+                token.contains("://")
+                    || token.starts_with("www.")
+                    || [".com", ".com.br", ".org", ".net", ".io"]
+                        .iter()
+                        .any(|suffix| token.to_lowercase().contains(suffix))
+            })
+            .map(|token| token.trim_matches(|c: char| ",.;".contains(c)).to_owned());
+        if (lower.contains("abre") || lower.contains("abrir") || lower.contains("acesse"))
+            && url_token.is_some()
+        {
+            if let Some(response) = action(
+                "system.open_url",
+                "Posso abrir esse endereço no navegador — aprove no cartão para executar."
+                    .to_owned(),
+                serde_json::json!({ "url": url_token }),
+            ) {
+                return Ok(response);
+            }
+        }
+        if lower.contains("pesquis") || lower.contains("busca") || lower.contains("procura") {
+            let query = [
+                "pesquise", "pesquisa", "busque", "busca", "procure", "procura",
+            ]
+            .iter()
+            .find_map(|key| lower.split(key).nth(1))
+            .map(|rest| {
+                rest.trim()
+                    .trim_start_matches("por ")
+                    .trim_start_matches("sobre ")
+                    .to_owned()
+            })
+            .filter(|value| value.len() > 2);
+            if let Some(response) = action(
+                "system.web_search",
+                "Posso pesquisar isso no navegador — aprove no cartão para executar.".to_owned(),
+                serde_json::json!({ "query": query }),
+            ) {
+                return Ok(response);
+            }
+        }
+        if lower.contains("navegador") || lower.contains("internet") {
+            if let Some(response) = action(
+                "system.web_search",
+                "Posso abrir o navegador para você — aprove no cartão para executar.".to_owned(),
+                serde_json::json!({}),
+            ) {
+                return Ok(response);
+            }
+        }
         let wants_files =
             lower.contains("arquiv") || lower.contains("pasta") || lower.contains("list");
         if wants_files && has_tool("files.list") && folder.is_some() {
@@ -1073,6 +1193,43 @@ mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpListener;
+
+    #[test]
+    fn mock_propoe_acoes_system_no_chat() {
+        let tools: Vec<ToolDefinition> = [
+            "system.open_url",
+            "system.web_search",
+            "system.open_maps",
+            "system.call",
+            "system.whatsapp",
+            "system.email",
+        ]
+        .iter()
+        .map(|name| ToolDefinition {
+            name: (*name).to_owned(),
+            description: String::new(),
+            parameters: serde_json::json!({}),
+        })
+        .collect();
+        let cases = [
+            ("Vc consegue abrir meu navegador?", "system.web_search"),
+            ("pesquisa preço do café", "system.web_search"),
+            ("abre o site example.com", "system.open_url"),
+            ("liga para 81 99999-0000", "system.call"),
+            (
+                "manda whatsapp para 5581999990000 dizendo oi",
+                "system.whatsapp",
+            ),
+            ("abre mapas rota para praia", "system.open_maps"),
+        ];
+        for (message, expected) in cases {
+            let response = MockProvider
+                .chat(&[ChatMessage::user(message.to_owned())], &tools)
+                .unwrap();
+            assert_eq!(response.tool_calls.len(), 1, "{message}");
+            assert_eq!(response.tool_calls[0].name, expected, "{message}");
+        }
+    }
 
     #[test]
     fn mock_propoe_files_list_com_pasta() {

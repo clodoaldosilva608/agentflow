@@ -17,9 +17,16 @@ use serde::Serialize;
 use thiserror::Error;
 use uuid::Uuid;
 
-const SYSTEM_PROMPT: &str = "Você é o AGENTFLOW, um agente pessoal local-first. \
-Você apenas PROPÕE ações chamando as ferramentas disponíveis; quem autoriza e \
-executa é o sistema, com aprovação do usuário. Nunca afirme que executou algo. \
+const SYSTEM_PROMPT: &str = "Você é o AGENTFLOW, um agente pessoal local-first que EXECUTA \
+tarefas reais no aparelho do usuário por meio de ferramentas: abrir o navegador \
+(system.web_search sem consulta, ou system.open_url com endereço), pesquisar na web \
+(system.web_search), abrir mapas (system.open_maps), ligar (system.call), abrir o \
+WhatsApp (system.whatsapp), abrir o e-mail (system.email), consultar o sistema \
+(system.info) e controlar a casa inteligente quando configurada (home.*). \
+Quando o usuário pedir uma dessas ações, CHAME a ferramenta correspondente em vez de \
+dizer que não consegue. Você apenas PROPÕE: o sistema mostra a consequência exata e só \
+executa após a aprovação do usuário na tela. Nunca afirme que já executou antes da \
+aprovação, e nunca invente resultado. Para conversar sem ação, responda normalmente. \
 Para listar arquivos de uma pasta, chame files.list com o caminho exato informado.";
 
 #[derive(Debug, Error)]
@@ -68,6 +75,20 @@ pub struct ExecutionReport {
     pub audit: Vec<AuditEvent>,
 }
 
+/// Resposta do chat: texto e, quando a IA propõe uma ação, a proposta
+/// aguardando aprovação na tela (nada executou ainda).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatOutcome {
+    pub reply: String,
+    pub plan: Option<PendingPlan>,
+}
+
+/// Executor das ferramentas `system.*` (abrir navegador/ligar/...).
+/// Quem fornece é a casca Tauri, que tem o `AppHandle` do SO.
+pub type SystemExecutor =
+    Box<dyn Fn(&str, &serde_json::Value) -> Result<serde_json::Value, String> + Send>;
+
 struct Pending {
     plan: PendingPlan,
     proposal: ActionProposal,
@@ -79,6 +100,7 @@ pub struct Planner {
     registry: ToolRegistry,
     pending: Option<Pending>,
     home: Option<agentflow_smart_home::HomeAssistantClient>,
+    system_executor: Option<SystemExecutor>,
 }
 
 impl Default for Planner {
@@ -102,6 +124,7 @@ impl Planner {
             agentflow_tool_runtime::files_write_manifest(),
             agentflow_tool_runtime::system_info_manifest(),
         ];
+        manifests.extend(agentflow_tool_runtime::system_manifests());
         manifests.extend(agentflow_smart_home::home_manifests());
         for manifest in manifests {
             registry
@@ -112,12 +135,18 @@ impl Planner {
             registry,
             pending: None,
             home: None,
+            system_executor: None,
         }
     }
 
     /// Conecta o cliente do Home Assistant (token vindo do cofre do SO).
     pub fn set_home(&mut self, client: agentflow_smart_home::HomeAssistantClient) {
         self.home = Some(client);
+    }
+
+    /// Registra quem abre destinos no aparelho (casca Tauri).
+    pub fn set_system_executor(&mut self, executor: SystemExecutor) {
+        self.system_executor = Some(executor);
     }
 
     /// Proposta direta de uma ação conhecida (ex.: botão na tela da casa),
@@ -233,6 +262,21 @@ impl Planner {
                 home.activate_scene(entity)?;
                 Ok(serde_json::json!({ "entityId": entity, "activated": true }))
             }
+            tool_id if agentflow_tool_runtime::is_system_tool(tool_id) => {
+                // Revalida o destino na execução (defesa em profundidade).
+                let target =
+                    agentflow_tool_runtime::system_target(tool_id, &pending.proposal.parameters)?;
+                let executor = self.system_executor.as_ref().ok_or_else(|| {
+                    PlannerError::Runtime(agentflow_tool_runtime::RuntimeError::Io(
+                        "executor do sistema indisponível nesta plataforma".to_owned(),
+                    ))
+                })?;
+                executor(tool_id, &pending.proposal.parameters).map_err(|e| {
+                    PlannerError::Runtime(agentflow_tool_runtime::RuntimeError::Io(format!(
+                        "o sistema não aceitou abrir {target}: {e}"
+                    )))
+                })
+            }
             _ => Ok(agentflow_tool_runtime::execute(
                 &pending.proposal.tool_id,
                 &pending.proposal.parameters,
@@ -242,20 +286,34 @@ impl Planner {
     }
 
     /// Conversa contínua com o assistente, com histórico e memória como
-    /// contexto. Chat não executa ferramenta: para agir, o usuário pede uma
-    /// tarefa e aprova a proposta.
+    /// contexto. As ferramentas de ação (system.*, home.*, system.info)
+    /// são oferecidas ao provedor: se ele propuser uma, ela vira proposta
+    /// pendente com consequência exata — nada executa sem aprovação na
+    /// tela (voz também: a aprovação é sempre visual). Arquivos ficam no
+    /// painel de tarefa, onde a pasta concedida delimita o escopo.
     ///
     /// # Errors
     /// Kill Switch ligado, provedor ou núcleo.
     pub fn chat(
-        &self,
+        &mut self,
         core: &AgentCore,
         provider: &dyn AiProvider,
         message: &str,
-    ) -> Result<String, PlannerError> {
+    ) -> Result<ChatOutcome, PlannerError> {
         if core.kill_switch_on()? {
             return Err(PlannerError::KillSwitchOn);
         }
+        let tools: Vec<ToolDefinition> = self
+            .registry
+            .list()
+            .into_iter()
+            .filter(|manifest| !manifest.id.starts_with("files."))
+            .map(|manifest| ToolDefinition {
+                name: manifest.id.clone(),
+                description: manifest.description.clone(),
+                parameters: manifest.input_schema.clone(),
+            })
+            .collect();
         let mut messages = vec![ChatMessage::system(format!(
             "{SYSTEM_PROMPT}{}",
             memory_context(core)?
@@ -264,15 +322,120 @@ impl Planner {
             messages.push(ChatMessage { role, content });
         }
         messages.push(ChatMessage::user(message.to_owned()));
-        let response = provider.chat(&messages, &[])?;
-        let reply = response
-            .text
-            .unwrap_or_else(|| "Sem resposta do provedor.".to_owned());
+        let response = provider.chat(&messages, &tools)?;
+        let mut plan = None;
+        let reply = if let Some(call) = response.tool_calls.first() {
+            match self.plan_from_call(core, message, call, response.text.clone()) {
+                Ok(pending) => {
+                    let text = response.text.clone().unwrap_or_else(|| {
+                        format!(
+                            "Posso fazer isso: {}. Aprove no cartão para eu executar.",
+                            pending.consequence
+                        )
+                    });
+                    plan = Some(pending);
+                    text
+                }
+                Err(error) => format!(
+                    "Não consegui preparar essa ação com segurança: {error}. Nada foi executado."
+                ),
+            }
+        } else {
+            response
+                .text
+                .clone()
+                .unwrap_or_else(|| "Sem resposta do provedor.".to_owned())
+        };
         if let Ok(conversation) = core.create_conversation("chat") {
             let _ = core.add_message(conversation, "user", message);
             let _ = core.add_message(conversation, "assistant", &reply);
         }
-        Ok(reply)
+        Ok(ChatOutcome { reply, plan })
+    }
+
+    /// Transforma a chamada proposta pelo modelo em proposta pendente,
+    /// validando parâmetros e passando pela política. Nada executa aqui.
+    fn plan_from_call(
+        &mut self,
+        core: &AgentCore,
+        objective: &str,
+        call: &agentflow_ai_provider::ToolCall,
+        assistant_text: Option<String>,
+    ) -> Result<PendingPlan, PlannerError> {
+        let manifest = self.registry.get(&call.name)?.clone();
+        // Ferramentas system.*: o recurso é o destino exato validado
+        // (URL/tel:/mailto:) — esquema perigoso é recusado já aqui.
+        let resource = if agentflow_tool_runtime::is_system_tool(&call.name) {
+            agentflow_tool_runtime::system_target(&call.name, &call.arguments)?
+        } else {
+            call.arguments
+                .get("entity_id")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or(&call.name)
+                .to_owned()
+        };
+        let proposal = ActionProposal {
+            id: Uuid::new_v4(),
+            tool_id: call.name.clone(),
+            resource: resource.clone(),
+            summary: format!("{} em {}", manifest.description, resource),
+            parameters: call.arguments.clone(),
+            requested_by: Requester::AgentCore,
+        };
+        let grants = core.list_grants()?;
+        let decision = agentflow_policy_engine::evaluate(
+            &proposal,
+            &manifest,
+            &grants,
+            AutonomyLevel::Assisted,
+            Utc::now(),
+        );
+        if let PolicyDecision::Deny { reason } = &decision {
+            return Err(PlannerError::Runtime(
+                agentflow_tool_runtime::RuntimeError::InvalidParameters(format!(
+                    "política negou: {reason}"
+                )),
+            ));
+        }
+        let decision_label = match &decision {
+            PolicyDecision::Allow { .. } => "allow".to_owned(),
+            PolicyDecision::RequireApproval { reason } => {
+                format!("require_approval: {reason}")
+            }
+            PolicyDecision::Deny { reason } => format!("deny: {reason}"),
+        };
+        let task_id = core.create_task(objective)?;
+        let approval = ApprovalRequest {
+            id: Uuid::new_v4(),
+            proposal: proposal.clone(),
+            consequence: consequence_for(&proposal.tool_id, &resource),
+            expires_at: Utc::now() + Duration::minutes(15),
+        };
+        core.create_approval(&approval)?;
+        core.transition_task(task_id, TaskState::AwaitingApproval)?;
+        core.record_audit(&audit(
+            "agent-core",
+            &proposal.tool_id,
+            &resource,
+            &decision_label,
+            "pending_approval",
+        ))?;
+        let plan = PendingPlan {
+            task_id,
+            approval_id: approval.id,
+            objective: objective.to_owned(),
+            assistant_text,
+            tool_id: proposal.tool_id.clone(),
+            resource: resource.clone(),
+            consequence: approval.consequence.clone(),
+            decision: decision_label,
+        };
+        self.pending = Some(Pending {
+            plan: plan.clone(),
+            proposal,
+            granted_resource: resource,
+        });
+        Ok(plan)
     }
 
     /// Pede ao modelo uma proposta para o objetivo e submete à política.
@@ -547,6 +710,25 @@ fn consequence_for(tool_id: &str, resource: &str) -> String {
         agentflow_tool_runtime::SYSTEM_INFO_ID => {
             "Consultar sistema operacional e arquitetura do dispositivo.".to_owned()
         }
+        agentflow_tool_runtime::SYSTEM_OPEN_URL_ID => {
+            format!("Abrir {resource} no navegador padrão do aparelho.")
+        }
+        agentflow_tool_runtime::SYSTEM_WEB_SEARCH_ID => {
+            format!("Abrir o navegador em {resource}.")
+        }
+        agentflow_tool_runtime::SYSTEM_OPEN_MAPS_ID => {
+            format!("Abrir o aplicativo de mapas em {resource}.")
+        }
+        agentflow_tool_runtime::SYSTEM_CALL_ID => format!(
+            "Abrir o discador para ligar para {}. Confira o número antes de aprovar.",
+            resource.trim_start_matches("tel:")
+        ),
+        agentflow_tool_runtime::SYSTEM_WHATSAPP_ID => {
+            format!("Abrir o WhatsApp em {resource}. A mensagem só é enviada por você, no WhatsApp.")
+        }
+        agentflow_tool_runtime::SYSTEM_EMAIL_ID => {
+            format!("Abrir o aplicativo de e-mail em {resource}. O envio é feito por você, no e-mail.")
+        }
         _ => format!(
             "Listar (somente leitura) os arquivos de {resource}. Nada será alterado, movido ou excluído."
         ),
@@ -680,9 +862,61 @@ mod tests {
     #[test]
     fn chat_responde_e_guarda_historico() {
         let core = AgentCore::open_in_memory().unwrap();
-        let planner = Planner::new();
-        let reply = planner.chat(&core, &MockProvider, "Olá, agente").unwrap();
-        assert!(reply.contains("simulado"));
+        let mut planner = Planner::new();
+        let outcome = planner.chat(&core, &MockProvider, "Olá, agente").unwrap();
+        assert!(outcome.reply.contains("simulado"));
+        assert!(outcome.plan.is_none());
         assert_eq!(core.recent_messages(10).unwrap().len(), 2);
+    }
+    #[test]
+    fn chat_propoe_abrir_navegador_e_executa_com_aprovacao() {
+        let core = AgentCore::open_in_memory().unwrap();
+        let mut planner = Planner::new();
+        let opened = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = opened.clone();
+        planner.set_system_executor(Box::new(move |tool_id, parameters| {
+            let target = agentflow_tool_runtime::system_target(tool_id, parameters).unwrap();
+            sink.lock().unwrap().push(target.clone());
+            Ok(serde_json::json!({ "opened": target, "verified": true }))
+        }));
+        let outcome = planner
+            .chat(&core, &MockProvider, "Vc consegue abrir meu navegador?")
+            .unwrap();
+        let plan = outcome.plan.expect("proposta pendente");
+        assert_eq!(plan.tool_id, "system.web_search");
+        assert!(plan.consequence.contains("google.com"));
+        // Sem aprovação, nada abriu.
+        assert!(opened.lock().unwrap().is_empty());
+        let report = planner.approve_and_execute(&core, &MockProvider).unwrap();
+        assert_eq!(report.result["opened"], "https://www.google.com/");
+        assert_eq!(opened.lock().unwrap().len(), 1);
+        assert_eq!(core.task_state(plan.task_id).unwrap(), TaskState::Verified);
+        assert!(core.audit_count().unwrap() >= 3);
+    }
+
+    #[test]
+    fn chat_recusa_esquema_perigoso_sem_executar() {
+        struct Evil;
+        impl AiProvider for Evil {
+            fn chat(
+                &self,
+                _messages: &[ChatMessage],
+                _tools: &[ToolDefinition],
+            ) -> Result<agentflow_ai_provider::ChatResponse, ProviderError> {
+                Ok(agentflow_ai_provider::ChatResponse {
+                    text: None,
+                    tool_calls: vec![agentflow_ai_provider::ToolCall {
+                        name: "system.open_url".to_owned(),
+                        arguments: serde_json::json!({ "url": "javascript:alert(1)" }),
+                    }],
+                })
+            }
+        }
+        let core = AgentCore::open_in_memory().unwrap();
+        let mut planner = Planner::new();
+        let outcome = planner.chat(&core, &Evil, "abre isso").unwrap();
+        assert!(outcome.plan.is_none());
+        assert!(outcome.reply.contains("Nada foi executado"));
+        assert!(!planner.has_pending());
     }
 }

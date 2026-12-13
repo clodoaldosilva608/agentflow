@@ -136,7 +136,7 @@ interface PendingPlan {
 interface FileEntry { name: string; isDir: boolean; sizeBytes: number | null }
 interface ExecutionReport {
   taskId: string; toolId: string;
-  result: { path?: string; entries?: FileEntry[]; truncated?: boolean; verifiedCount?: number; content?: string; summary?: string; bytesWritten?: number; backup?: string | null };
+  result: { path?: string; entries?: FileEntry[]; truncated?: boolean; verifiedCount?: number; content?: string; summary?: string; bytesWritten?: number; opened?: string; backup?: string | null };
   audit: { id: string; actor: string; action: string; decision: string; outcome: string }[];
 }
 interface Device { entityId: string; name: string; domain: string; state: string; available: boolean }
@@ -477,9 +477,11 @@ export function App() {
     if (!message) return;
     setChatLog((log) => [...log, { role: "user", text: message }]);
     setChatInput("");
-    const reply = await invoke<string>("chat", { message, useSimulated: simulated });
-    setChatLog((log) => [...log, { role: "assistant", text: reply }]);
-    if (speakReplies) speak(reply);
+    const outcome = await invoke<{ reply: string; plan: PendingPlan | null }>(
+      "chat", { message, useSimulated: simulated });
+    setChatLog((log) => [...log, { role: "assistant", text: outcome.reply }]);
+    if (outcome.plan) { setReport(null); setPlan(outcome.plan); }
+    if (speakReplies) speak(outcome.reply);
   });
 
   const stopMeter = () => {
@@ -645,7 +647,9 @@ export function App() {
           ? `${report.result.verifiedCount} itens em ${report.result.path}`
           : report.result.bytesWritten != null
             ? `${report.result.bytesWritten} bytes escritos em ${report.result.path}${report.result.backup ? ` (backup: ${report.result.backup})` : ""}`
-            : report.result.path}
+            : typeof report.result.opened === "string"
+              ? `Aberto no aparelho: ${report.result.opened}`
+              : report.result.path}
         {report.result.truncated ? " (lista truncada)" : ""} — verificado após a execução.
       </p>
       {(report.result.entries ?? []).length > 0 && (
@@ -829,8 +833,9 @@ export function App() {
           <div className="chat-empty">
             <h1>Como posso ajudar?</h1>
             <p className="muted">
-              Converse por texto ou voz. O chat não executa ferramentas —
-              para agir, abra “Nova tarefa” e aprove a proposta.
+              Converse por texto ou voz e peça ações de verdade: “abre meu
+              navegador”, “pesquisa…”, “liga para…”, “abre mapas…”. Eu proponho
+              e só executo depois da sua aprovação no cartão.
             </p>
           </div>
         )}
@@ -898,7 +903,11 @@ export function App() {
           : "Toque no microfone e fale com o AGENTFLOW."}
       </p>
       {lastAssistant && !listening && <p className="voice-reply">{lastAssistant.text}</p>}
-      {plan && <p className="voice-pill">Proposta aguardando sua aprovação</p>}
+      {plan && (
+        <button className="voice-pill" onClick={() => setScreen("chat")}>
+          Proposta aguardando sua aprovação — tocar para aprovar
+        </button>
+      )}
       {noticeBar}
       <div className="voice-actions">
         {listening ? (
