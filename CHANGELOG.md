@@ -5,6 +5,24 @@ versionamento semântico a partir da primeira release.
 
 ## Não lançado
 
+## 0.9.7 — 2026-12-13
+
+- **Google Gemini pela API nativa** (`generateContent` +
+  `functionDeclarations`, chave em `x-goog-api-key`): o endpoint do
+  Google compatível com OpenAI exige `Authorization`, que as chaves
+  novas do AI Studio (`AQ.…`) não podem usar — o teste falhava com
+  "Missing or invalid Authorization header" mesmo com a chave certa e
+  guardada. Chat, proposta de ferramenta (com mapeamento de nomes,
+  ex.: `files.list` ↔ `files_list`) e teste de conexão agora falam a
+  API nativa; os demais provedores seguem compatíveis com OpenAI.
+- **Modelo padrão do Gemini: `gemini-3.5-flash-lite`** — o anterior
+  (`gemini-2.5-flash-lite`) deixou de estar disponível para usuários
+  novos. Perfil Gemini já salvo é **migrado sozinho** ao abrir/salvar
+  (URL sem `/openai`, modelo novo), sem tocar na chave guardada: é só
+  tocar em **Testar**.
+- Erro do provedor na tela virou mensagem curta e acionável, sem o
+  JSON cru da resposta.
+
 ## 0.9.6 — 2026-12-13
 
 - **Correção definitiva do salvamento da chave**: colar a chave

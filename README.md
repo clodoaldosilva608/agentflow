@@ -100,8 +100,10 @@ Todas as 23 telas individuais estão em
 ### Provedores de IA e chaves de API
 
 Em **Configurações → Provedores de IA** você pode guardar **várias chaves**,
-de provedores diferentes, e escolher qual está ativa. Todos usam a API
-compatível com OpenAI (*chat completions*). Cada chave fica somente no
+de provedores diferentes, e escolher qual está ativa. O **Google
+Gemini usa a API nativa do Google** (as chaves novas `AQ.…` não
+funcionam no endpoint compatível); os demais usam a API compatível com
+OpenAI (*chat completions*). Cada chave fica somente no
 aparelho — nunca no banco, nunca compartilhada. Cole a chave só dentro
 do aplicativo; nunca envie em chat ou print.
 
@@ -122,7 +124,7 @@ são aceitas normalmente.
 
 | Provedor | Modelo sugerido | Gerar a chave |
 | --- | --- | --- |
-| Google Gemini | `gemini-2.5-flash-lite` | <https://aistudio.google.com/apikey> |
+| Google Gemini | `gemini-3.5-flash-lite` | <https://aistudio.google.com/apikey> |
 | OpenAI | `gpt-4o-mini` | <https://platform.openai.com/api-keys> |
 | Anthropic Claude | `claude-sonnet-4-5` | <https://console.anthropic.com/settings/keys> |
 | OpenRouter | `openai/gpt-4o-mini` | <https://openrouter.ai/keys> |

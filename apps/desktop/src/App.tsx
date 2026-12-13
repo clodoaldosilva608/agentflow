@@ -31,13 +31,14 @@ interface ProviderPreset {
   keyUrl: string; requiresKey: boolean; steps: string[];
 }
 
-/* Provedores aceitos: todos pela API compatível com OpenAI (chat
-   completions). O passo a passo e o link são os oficiais de cada um. */
+/* Provedores aceitos: Gemini pela API nativa do Google (as chaves
+   novas AQ.… não funcionam no endpoint compatível), os demais pela
+   API compatível com OpenAI. Passo a passo e link oficiais. */
 const PROVIDER_PRESETS: ProviderPreset[] = [
   {
     id: "gemini", name: "Google Gemini",
-    baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai/",
-    defaultModel: "gemini-2.5-flash-lite",
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+    defaultModel: "gemini-3.5-flash-lite",
     keyUrl: "https://aistudio.google.com/apikey", requiresKey: true,
     steps: [
       "Toque em “Gerar chave” para abrir o Google AI Studio e entre com sua conta Google.",
@@ -86,8 +87,8 @@ const PROVIDER_PRESETS: ProviderPreset[] = [
     steps: [
       "Toque em “Gerar chave” para abrir o Console da Groq e entre na sua conta.",
       "Toque em “Create API Key”, dê um nome (ex.: AGENTFLOW) e confirme.",
-      "Copie a chave gerada (os formatos novos AQ.… e os antigos AIza… são aceitos).",
-      "Volte aqui e cole a chave no campo em destaque: o app reconhece o Gemini, configura tudo e testa a conexão sozinho.",
+      "Copie a chave gerada (ela começa com gsk_).",
+      "Volte aqui e cole a chave no campo em destaque: o app reconhece a Groq, configura tudo e testa a conexão sozinho.",
     ],
   },
   {
@@ -363,7 +364,8 @@ export function App() {
       if (profile.active) setSimulated(false);
       return true;
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      const raw = error instanceof Error ? error.message : String(error);
+      const message = raw.length > 240 ? `${raw.slice(0, 240)}…` : raw;
       const hint = profile.provider === "gemini"
         ? " Confira se a chave foi copiada inteira (sem espaços no meio) e gerada no Google AI Studio — os formatos AQ.… e AIza… são aceitos. Se persistir, gere uma chave nova no AI Studio e cole de novo."
         : " Confira se a chave foi copiada inteira e se a conta do provedor está ativa/com créditos.";
@@ -593,7 +595,8 @@ export function App() {
       })
       .catch((error: unknown) => {
         if (cancelled) return;
-        const message = error instanceof Error ? error.message : String(error);
+        const raw = error instanceof Error ? error.message : String(error);
+      const message = raw.length > 240 ? `${raw.slice(0, 240)}…` : raw;
         if (message.includes("invoke") || message.includes("__TAURI__")) {
           setLoad({ kind: "browser" });
         } else {
@@ -1296,7 +1299,7 @@ export function App() {
         </div>
         <p className="muted">
           Você pode guardar <strong>várias chaves</strong>, de provedores diferentes,
-          e escolher qual está ativa. Todos usam a API compatível com OpenAI.
+          e escolher qual está ativa. O Gemini usa a API nativa do Google; os demais, a API compatível com OpenAI.
           Cada chave fica só no <strong>cofre do aparelho</strong> — nunca no banco,
           nunca volta para esta tela.
         </p>
