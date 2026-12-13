@@ -1,0 +1,19 @@
+[package]
+name = "agentflow-policy-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Policy Engine do AGENTFLOW: decide se uma ação proposta pode executar, exige aprovação ou é negada"
+
+[dependencies]
+agentflow-shared-contracts.workspace = true
+chrono.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+uuid.workspace = true

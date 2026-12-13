@@ -1,0 +1,19 @@
+[package]
+name = "agentflow-agent-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Agent Core do AGENTFLOW: armazenamento local SQLite, migrações e ciclo de vida de tarefas"
+
+[dependencies]
+agentflow-shared-contracts.workspace = true
+rusqlite.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

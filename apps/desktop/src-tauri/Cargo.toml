@@ -1,0 +1,20 @@
+[package]
+name = "agentflow-desktop"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "AGENTFLOW Desktop (Tauri 2)"
+
+[lib]
+name = "agentflow_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+agentflow-agent-core = { path = "../../../crates/agent-core" }
+
+[workspace]

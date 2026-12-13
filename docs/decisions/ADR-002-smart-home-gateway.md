@@ -1,6 +1,6 @@
 # ADR-002 — Smart home e gateway residencial
 
-Status: proposto (Fase 0, aguardando aprovação)
+Status: aceito em 2026-12-13 (aprovação da Fase 0)
 
 ## Contexto
 

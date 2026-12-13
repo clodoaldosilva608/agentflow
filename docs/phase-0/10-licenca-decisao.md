@@ -37,5 +37,6 @@ ofereçam o AGENTFLOW como serviço sem contribuir de volta, a escolha coerente
 é AGPL-3.0 — aceitando menor adoção comercial. Essa é uma decisão de valores
 do projeto, não apenas técnica.
 
-> Estado: aguardando decisão do mantenedor. Até lá, nenhum arquivo `LICENSE`
-> é publicado e o código não está liberado para reutilização.
+> **Decisão registrada:** em 2026-12-13 o mantenedor aprovou a Fase 0 com
+> licença **Apache-2.0**. `LICENSE` e `NOTICE` foram publicados na Fase 1,
+> com DCO para contribuições e política de marca separada.

@@ -1,0 +1,17 @@
+[package]
+name = "agentflow-shared-contracts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Contratos compartilhados do AGENTFLOW: ferramentas, permissões, tarefas, aprovações e auditoria"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+
+[lints]
+workspace = true

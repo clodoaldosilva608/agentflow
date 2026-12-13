@@ -1,8 +1,8 @@
 # Como contribuir
 
-Obrigado pelo interesse no AGENTFLOW. O projeto está na Fase 0
-(planejamento); contribuições de código começam na Fase 1, após a aprovação
-da arquitetura e a publicação da licença.
+Obrigado pelo interesse no AGENTFLOW. O projeto está na Fase 1 (fundação),
+licenciado sob Apache-2.0. Contribuições seguem o DCO: assine seus commits
+com `git commit -s`.
 
 ## Antes de começar
 
@@ -27,8 +27,7 @@ da arquitetura e a publicação da licença.
 ## Fluxo de Pull Request
 
 1. Fork e branch a partir da principal (`feat/...`, `fix/...`, `docs/...`).
-2. Commits claros; assine com DCO (`git commit -s`) quando a licença for
-   publicada.
+2. Commits claros e assinados com DCO (`git commit -s`).
 3. PR usando o template, com testes executados e evidências.
 4. Revisão de mantenedor e CI verde são obrigatórios para merge.
 

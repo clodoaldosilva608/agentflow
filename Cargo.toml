@@ -1,0 +1,32 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/shared-contracts",
+    "crates/policy-engine",
+    "crates/tool-registry",
+    "crates/agent-core",
+]
+exclude = ["apps/desktop/src-tauri"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+repository = "https://github.com/clodoaldosilva608/agentflow"
+rust-version = "1.82"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+agentflow-shared-contracts = { path = "crates/shared-contracts" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = "warn"
+pedantic = "warn"

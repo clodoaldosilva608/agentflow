@@ -14,13 +14,12 @@ protocols, and an extensible ecosystem of plugins and community contributions.
 
 ## Current status
 
-> **Phase 0 — Audit and Planning (complete, awaiting approval).**
-> There is **no installable application yet**. Nothing described here is
-> implemented or tested unless explicitly stated. Images under
-> `docs/design/concepts/` are visual concepts with fictional data, not
-> screenshots of a working product. The open-source license is being decided
-> (see `docs/phase-0/10-licenca-decisao.md`); until `LICENSE` is published,
-> reuse by third parties is not granted.
+> **Phase 1 — Foundation (in progress).** Phase 0 was approved by the
+> maintainer on 2026-12-13 under the **Apache-2.0** license. There is **no
+> end-user installable application yet**: what exists is the verifiable
+> foundation (Rust core, contracts, policy engine, SQLite and the desktop
+> home screen). Images under `docs/design/concepts/` are visual concepts
+> with fictional data, not screenshots of a working product.
 
 ## Core principles
 

@@ -1,0 +1,41 @@
+/* AGENTFLOW — tokens do design system (origem: conceito Stitch, Fase 0).
+   Superfícies claras estilo Apple, azul primário, violeta para IA. */
+:root {
+  --af-primary: #0059b5;
+  --af-primary-container: #0071e3;
+  --af-violet: #4f46e5;
+  --af-success: #1d8a4e;
+  --af-warning: #b45309;
+  --af-error: #c92a2a;
+  --af-background: #fbfbfd;
+  --af-surface: #ffffff;
+  --af-surface-muted: #f5f5f7;
+  --af-text: #1d1d1f;
+  --af-text-muted: #6e6e73;
+  --af-border: #d2d2d7;
+  --af-radius-sm: 6px;
+  --af-radius: 10px;
+  --af-radius-md: 14px;
+  --af-radius-lg: 18px;
+  --af-radius-full: 9999px;
+  --af-space-xs: 4px;
+  --af-space-sm: 8px;
+  --af-space-md: 16px;
+  --af-space-lg: 24px;
+  --af-space-xl: 32px;
+  --af-font: Inter, -apple-system, "Segoe UI", sans-serif;
+  --af-font-mono: "JetBrains Mono", ui-monospace, monospace;
+  --af-shadow-card: 0 1px 2px rgb(0 0 0 / 4%), 0 8px 24px rgb(0 0 0 / 6%);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --af-background: #0b0b0d;
+    --af-surface: #1c1c1e;
+    --af-surface-muted: #2c2c2e;
+    --af-text: #f5f5f7;
+    --af-text-muted: #a1a1a6;
+    --af-border: #38383a;
+    --af-primary: #0a84ff;
+  }
+}

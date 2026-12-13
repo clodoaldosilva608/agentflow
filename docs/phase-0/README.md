@@ -47,10 +47,10 @@ verticais verificáveis**, começando por um desktop local-first mínimo com uma
 ferramenta real de baixo risco, aprovação humana e auditoria — e só então
 expandir para casa inteligente, controle remoto, interoperabilidade e mobile.
 
-## Decisões que aguardam o mantenedor
+## Decisões do mantenedor
 
-1. Aprovar esta Fase 0 (arquitetura, ordem e portões) para iniciar a Fase 1.
-2. Escolher a licença (recomendação: Apache-2.0 — ver documento 10).
+1. ✅ Fase 0 aprovada em 2026-12-13; Fase 1 iniciada.
+2. ✅ Licença escolhida: **Apache-2.0** (ver documento 10).
 3. Confirmar o nome AGENTFLOW após busca de marca (o nome é genérico e já é
    usado por outros projetos; o repositório pode nascer com ele, mas a marca
    pública exige verificação).
