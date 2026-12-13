@@ -5,6 +5,19 @@ versionamento semântico a partir da primeira release.
 
 ## Não lançado
 
+## 0.9.0 — 2026-12-13
+
+### Fases 11–12 — Homologação e release
+
+- **Fase 11**: homologação ponta a ponta automatizada (proposta → política
+  → aprovação → execução real → verificação → auditoria, Kill Switch e
+  negação), matriz de validação por fase/categoria em
+  `docs/homologation.md` e `scripts/validate.sh` com a validação completa.
+- **Fase 12**: workflow de release pronto para assinatura Windows/macOS e
+  artefatos de atualização via segredos do repositório; processo de
+  atualização e rollback documentado. Builds seguem não assinadas até o
+  mantenedor cadastrar os certificados — declarado sem maquiagem.
+
 ## 0.7.0 — 2026-12-13
 
 ### Fases 8–10 — Interoperabilidade, mobile, plugins e sync
