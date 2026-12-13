@@ -5,6 +5,16 @@ versionamento semântico a partir da primeira release.
 
 ## Não lançado
 
+## 0.9.1 — 2026-12-13
+
+- README ilustrado e atualizado: ícone do aplicativo, folhas de telas
+  conceituais desktop/mobile e passo a passo de instalação e teste no
+  computador e no celular Android.
+- Workflow **Android (APK de teste)**: gera APK debug instalável para
+  testar no celular (assinatura de loja pendente de keystore).
+- Correção do workflow de release: segredos de assinatura vazios quebravam
+  os jobs v0.7.0/v0.9.0; assinatura entra quando houver certificados.
+
 ## 0.9.0 — 2026-12-13
 
 ### Fases 11–12 — Homologação e release
