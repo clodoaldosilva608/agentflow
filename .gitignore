@@ -1,0 +1,26 @@
+# Segredos e ambiente
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+credentials*.json
+
+# Build
+target/
+node_modules/
+dist/
+build/
+*.log
+
+# Sistema e editores
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+
+# Dados locais
+*.sqlite
+*.sqlite3
+*.db

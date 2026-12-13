@@ -1,0 +1,29 @@
+name: Docs
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Arquivos obrigatórios
+        run: |
+          for f in README.md README.pt-BR.md README.en.md CONTRIBUTING.md \
+                   CODE_OF_CONDUCT.md SECURITY.md GOVERNANCE.md \
+                   CHANGELOG.md ROADMAP.md SUPPORT.md \
+                   docs/phase-0/README.md; do
+            test -f "$f" || { echo "Faltando: $f"; exit 1; }
+          done
+      - name: Sem marcadores de segredo óbvios
+        run: |
+          if grep -RInE '(ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16})' \
+               --exclude-dir=.git --exclude=docs.yml .; then
+            echo "Possível segredo encontrado"; exit 1
+          fi

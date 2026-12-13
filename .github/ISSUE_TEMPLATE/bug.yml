@@ -1,0 +1,23 @@
+name: Relato de problema
+description: Algo não funciona como documentado
+labels: [bug]
+body:
+  - type: textarea
+    id: descricao
+    attributes:
+      label: O que aconteceu?
+      description: Descreva o problema sem incluir segredos ou dados pessoais.
+    validations:
+      required: true
+  - type: textarea
+    id: reproducao
+    attributes:
+      label: Como reproduzir
+      description: Passos numerados, resultado esperado e resultado obtido.
+    validations:
+      required: true
+  - type: input
+    id: ambiente
+    attributes:
+      label: Ambiente
+      description: Sistema operacional, versão do AGENTFLOW e integrações envolvidas.
