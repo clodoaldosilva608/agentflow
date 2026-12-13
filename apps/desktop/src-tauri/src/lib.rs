@@ -8,7 +8,8 @@ use std::sync::Mutex;
 
 use agentflow_agent_core::AgentCore;
 use agentflow_ai_provider::{
-    AiProvider, MockProvider, OpenAiCompatibleProvider, ProviderConfig,
+    AiProvider, MockProvider, OpenAiCompatibleProvider, ProviderConfig, ProviderProfile,
+    ProviderProfiles,
 };
 use agentflow_planner::{ExecutionReport, PendingPlan, Planner};
 use serde::Serialize;
@@ -54,28 +55,103 @@ fn with_core<T>(
     action(core, planner)
 }
 
-fn stored_config(core: &AgentCore) -> ProviderConfig {
-    let default = ProviderConfig::default();
-    ProviderConfig {
-        base_url: core
-            .get_setting("provider.base_url")
-            .ok()
-            .flatten()
-            .unwrap_or(default.base_url),
-        model: core
-            .get_setting("provider.model")
-            .ok()
-            .flatten()
-            .unwrap_or(default.model),
-    }
+fn keyring_entry(user: &str) -> Result<keyring::Entry, String> {
+    keyring::Entry::new(KEYRING_SERVICE, user)
+        .map_err(|e| format!("cofre do sistema indisponível: {e}"))
 }
 
-fn stored_key() -> Option<String> {
+fn key_for_profile(id: &str) -> Option<String> {
+    keyring::Entry::new(KEYRING_SERVICE, &format!("ai-provider-key-{id}"))
+        .ok()?
+        .get_password()
+        .ok()
+        .filter(|key| !key.is_empty())
+}
+
+fn legacy_key() -> Option<String> {
     keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER)
         .ok()?
         .get_password()
         .ok()
         .filter(|key| !key.is_empty())
+}
+
+fn save_profiles(core: &AgentCore, profiles: &ProviderProfiles) -> Result<(), String> {
+    let raw = serde_json::to_string(profiles).map_err(|e| e.to_string())?;
+    core.set_setting("provider.profiles", &raw)
+        .map_err(|e| e.to_string())
+}
+
+/// Perfis de provedor (dados não secretos nas settings; chaves só no
+/// cofre, uma por perfil). Migração suave: se ainda não há perfis mas
+/// existe a configuração antiga de provedor único (settings e/ou chave no
+/// cofre), ela vira o primeiro perfil ativo e a chave é movida no cofre
+/// para `ai-provider-key-<id>`, sem ser perdida nem exposta.
+fn load_profiles(core: &AgentCore) -> Result<ProviderProfiles, String> {
+    if let Some(raw) = core
+        .get_setting("provider.profiles")
+        .map_err(|e| e.to_string())?
+    {
+        if let Ok(profiles) = serde_json::from_str::<ProviderProfiles>(&raw) {
+            return Ok(profiles);
+        }
+    }
+    let legacy_base = core
+        .get_setting("provider.base_url")
+        .map_err(|e| e.to_string())?;
+    let legacy_model = core
+        .get_setting("provider.model")
+        .map_err(|e| e.to_string())?;
+    let legacy = legacy_key();
+    if legacy_base.is_none() && legacy_model.is_none() && legacy.is_none() {
+        return Ok(ProviderProfiles::default());
+    }
+    let default = ProviderConfig::default();
+    let id = uuid::Uuid::new_v4().to_string();
+    let profiles = ProviderProfiles::from_legacy(
+        id.clone(),
+        legacy_base.unwrap_or(default.base_url),
+        legacy_model.unwrap_or(default.model),
+    );
+    if let Some(key) = legacy {
+        // Move a chave no cofre; só apaga a antiga depois de guardar a nova.
+        keyring_entry(&format!("ai-provider-key-{id}"))?
+            .set_password(&key)
+            .map_err(|e| format!("não foi possível migrar a chave no cofre: {e}"))?;
+        if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER) {
+            let _ = entry.delete_credential();
+        }
+    }
+    save_profiles(core, &profiles)?;
+    Ok(profiles)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProviderProfileView {
+    id: String,
+    name: String,
+    provider: String,
+    base_url: String,
+    model: String,
+    active: bool,
+    has_key: bool,
+}
+
+fn profile_views(profiles: &ProviderProfiles) -> Vec<ProviderProfileView> {
+    profiles
+        .profiles
+        .iter()
+        .map(|profile| ProviderProfileView {
+            id: profile.id.clone(),
+            name: profile.name.clone(),
+            provider: profile.provider.clone(),
+            base_url: profile.base_url.clone(),
+            model: profile.model.clone(),
+            active: profile.active,
+            has_key: key_for_profile(&profile.id).is_some(),
+        })
+        .collect()
 }
 
 /// Estado real da fundação: versão, fase e schema do banco local aplicado.
@@ -98,20 +174,31 @@ fn foundation_status(state: State<'_, SharedState>) -> Result<FoundationStatus, 
     }
 }
 
-/// Configuração do provedor (sem a chave, que nunca volta à interface).
+/// Configuração do perfil ativo (compatibilidade; sem a chave, que nunca
+/// volta à interface).
 #[tauri::command]
 fn get_provider_config(state: State<'_, SharedState>) -> Result<ProviderConfigView, String> {
     with_core(&state, |core, _planner| {
-        let config = stored_config(core);
-        Ok(ProviderConfigView {
-            base_url: config.base_url,
-            model: config.model,
-            has_key: stored_key().is_some(),
+        let profiles = load_profiles(core)?;
+        Ok(match profiles.active() {
+            Some(profile) => ProviderConfigView {
+                base_url: profile.base_url.clone(),
+                model: profile.model.clone(),
+                has_key: key_for_profile(&profile.id).is_some(),
+            },
+            None => {
+                let default = ProviderConfig::default();
+                ProviderConfigView {
+                    base_url: default.base_url,
+                    model: default.model,
+                    has_key: false,
+                }
+            }
         })
     })
 }
 
-/// Salva URL/modelo no banco e a chave (se informada) no cofre do sistema.
+/// Compatibilidade com a tela antiga: atualiza (ou cria) o perfil ativo.
 #[tauri::command]
 fn save_provider_config(
     state: State<'_, SharedState>,
@@ -119,22 +206,160 @@ fn save_provider_config(
     model: String,
     api_key: Option<String>,
 ) -> Result<ProviderConfigView, String> {
-    if let Some(key) = api_key.filter(|key| !key.trim().is_empty()) {
-        keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER)
-            .map_err(|e| format!("cofre do sistema indisponível: {e}"))?
-            .set_password(key.trim())
-            .map_err(|e| format!("não foi possível guardar a chave no cofre: {e}"))?;
-    }
     with_core(&state, |core, _planner| {
-        core.set_setting("provider.base_url", base_url.trim())
-            .map_err(|e| e.to_string())?;
-        core.set_setting("provider.model", model.trim())
-            .map_err(|e| e.to_string())?;
+        let mut profiles = load_profiles(core)?;
+        let profile = match profiles.active() {
+            Some(active) => ProviderProfile {
+                base_url: base_url.trim().to_owned(),
+                model: model.trim().to_owned(),
+                ..active.clone()
+            },
+            None => ProviderProfile {
+                id: uuid::Uuid::new_v4().to_string(),
+                name: "Provedor".to_owned(),
+                provider: "custom".to_owned(),
+                base_url: base_url.trim().to_owned(),
+                model: model.trim().to_owned(),
+                active: false,
+            },
+        };
+        let id = profile.id.clone();
+        profiles.upsert(profile);
+        if let Some(key) = api_key.filter(|key| !key.trim().is_empty()) {
+            keyring_entry(&format!("ai-provider-key-{id}"))?
+                .set_password(key.trim())
+                .map_err(|e| format!("não foi possível guardar a chave no cofre: {e}"))?;
+        }
+        save_profiles(core, &profiles)?;
         Ok(ProviderConfigView {
             base_url: base_url.trim().to_owned(),
             model: model.trim().to_owned(),
-            has_key: stored_key().is_some(),
+            has_key: key_for_profile(&id).is_some(),
         })
+    })
+}
+
+/// Todos os perfis de provedor (sem as chaves; só `hasKey`).
+#[tauri::command]
+fn list_provider_profiles(
+    state: State<'_, SharedState>,
+) -> Result<Vec<ProviderProfileView>, String> {
+    with_core(&state, |core, _planner| {
+        Ok(profile_views(&load_profiles(core)?))
+    })
+}
+
+/// Cria ou edita um perfil. Chave vazia/ausente mantém a já guardada no
+/// cofre; chave informada substitui. A chave nunca volta à interface.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)] // comando Tauri: campos do formulário
+fn save_provider_profile(
+    state: State<'_, SharedState>,
+    id: Option<String>,
+    name: String,
+    provider: String,
+    base_url: String,
+    model: String,
+    api_key: Option<String>,
+) -> Result<Vec<ProviderProfileView>, String> {
+    if base_url.trim().is_empty() || model.trim().is_empty() {
+        return Err("informe a URL base e o modelo do provedor".to_owned());
+    }
+    with_core(&state, |core, _planner| {
+        let mut profiles = load_profiles(core)?;
+        let profile = ProviderProfile {
+            id: id
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+            name: if name.trim().is_empty() {
+                "Provedor".to_owned()
+            } else {
+                name.trim().to_owned()
+            },
+            provider: provider.trim().to_owned(),
+            base_url: base_url.trim().to_owned(),
+            model: model.trim().to_owned(),
+            active: false,
+        };
+        let profile_id = profile.id.clone();
+        profiles.upsert(profile);
+        if let Some(key) = api_key.filter(|key| !key.trim().is_empty()) {
+            keyring_entry(&format!("ai-provider-key-{profile_id}"))?
+                .set_password(key.trim())
+                .map_err(|e| format!("não foi possível guardar a chave no cofre: {e}"))?;
+        }
+        save_profiles(core, &profiles)?;
+        Ok(profile_views(&profiles))
+    })
+}
+
+/// Apaga um perfil e a chave dele no cofre.
+#[tauri::command]
+fn delete_provider_profile(
+    state: State<'_, SharedState>,
+    id: String,
+) -> Result<Vec<ProviderProfileView>, String> {
+    with_core(&state, |core, _planner| {
+        let mut profiles = load_profiles(core)?;
+        if profiles.remove(&id).is_none() {
+            return Err("perfil de provedor não encontrado".to_owned());
+        }
+        if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, &format!("ai-provider-key-{id}")) {
+            let _ = entry.delete_credential();
+        }
+        save_profiles(core, &profiles)?;
+        Ok(profile_views(&profiles))
+    })
+}
+
+/// Define qual perfil o chat e o planner usam.
+#[tauri::command]
+fn set_active_provider(
+    state: State<'_, SharedState>,
+    id: String,
+) -> Result<Vec<ProviderProfileView>, String> {
+    with_core(&state, |core, _planner| {
+        let mut profiles = load_profiles(core)?;
+        if !profiles.set_active(&id) {
+            return Err("perfil de provedor não encontrado".to_owned());
+        }
+        save_profiles(core, &profiles)?;
+        Ok(profile_views(&profiles))
+    })
+}
+
+/// Teste real e mínimo da chave/conexão do perfil (`GET /models`, com
+/// reserva para chat de 1 token). Devolve mensagem legível, sem a chave.
+#[tauri::command]
+fn test_provider_profile(state: State<'_, SharedState>, id: String) -> Result<String, String> {
+    with_core(&state, |core, _planner| {
+        let profiles = load_profiles(core)?;
+        let profile = profiles
+            .profiles
+            .iter()
+            .find(|profile| profile.id == id)
+            .ok_or_else(|| "perfil de provedor não encontrado".to_owned())?;
+        let key = match key_for_profile(&profile.id) {
+            Some(key) => key,
+            None if profile.key_optional() => String::new(),
+            None => {
+                return Err(format!(
+                    "o perfil \"{}\" ainda não tem chave guardada; cole a chave e salve antes de testar",
+                    profile.name
+                ))
+            }
+        };
+        let provider = OpenAiCompatibleProvider::new(
+            ProviderConfig {
+                base_url: profile.base_url.clone(),
+                model: profile.model.clone(),
+            },
+            key,
+        );
+        provider
+            .test_connection()
+            .map(|message| format!("{}: {message}", profile.name))
+            .map_err(|e| format!("{}: {e}", profile.name))
     })
 }
 
@@ -147,33 +372,37 @@ fn propose_task(
     use_simulated: bool,
 ) -> Result<PendingPlan, String> {
     with_core(&state, |core, planner| {
-        let provider: Box<dyn AiProvider> = if use_simulated {
-            Box::new(MockProvider)
-        } else {
-            let key = stored_key().ok_or_else(|| {
-                "nenhuma chave de provedor no cofre; configure o provedor ou use o simulado"
-                    .to_owned()
-            })?;
-            Box::new(OpenAiCompatibleProvider::new(stored_config(core), key))
-        };
+        let provider = build_provider(core, use_simulated)?;
         planner
             .propose(core, provider.as_ref(), objective.trim(), folder.trim())
             .map_err(|e| e.to_string())
     })
 }
 
-fn build_provider(
-    core: &AgentCore,
-    use_simulated: bool,
-) -> Result<Box<dyn AiProvider>, String> {
+fn build_provider(core: &AgentCore, use_simulated: bool) -> Result<Box<dyn AiProvider>, String> {
     if use_simulated {
         return Ok(Box::new(MockProvider));
     }
-    let key = stored_key().ok_or_else(|| {
-        "nenhuma chave de provedor no cofre; configure o provedor ou use o simulado".to_owned()
+    let profiles = load_profiles(core)?;
+    let profile = profiles.active().ok_or_else(|| {
+        "nenhum provedor de IA configurado; adicione um perfil com a sua chave em Configurações ou use o simulado"
+            .to_owned()
     })?;
+    let key = match key_for_profile(&profile.id) {
+        Some(key) => key,
+        None if profile.key_optional() => String::new(),
+        None => {
+            return Err(format!(
+                "o perfil ativo \"{}\" não tem chave guardada; cole a chave em Configurações ou use o simulado",
+                profile.name
+            ))
+        }
+    };
     Ok(Box::new(OpenAiCompatibleProvider::new(
-        stored_config(core),
+        ProviderConfig {
+            base_url: profile.base_url.clone(),
+            model: profile.model.clone(),
+        },
         key,
     )))
 }
@@ -284,7 +513,6 @@ fn deny_task(state: State<'_, SharedState>) -> Result<(), String> {
     })
 }
 
-
 /// Conversa com o assistente (histórico + memória como contexto).
 #[tauri::command]
 fn chat(
@@ -316,14 +544,16 @@ fn routines_view(core: &AgentCore) -> Result<Vec<RoutineView>, String> {
         .list_routines()
         .map_err(|e| e.to_string())?
         .into_iter()
-        .map(|(id, name, objective, folder, schedule, enabled)| RoutineView {
-            id: id.to_string(),
-            name,
-            objective,
-            folder,
-            schedule,
-            enabled,
-        })
+        .map(
+            |(id, name, objective, folder, schedule, enabled)| RoutineView {
+                id: id.to_string(),
+                name,
+                objective,
+                folder,
+                schedule,
+                enabled,
+            },
+        )
         .collect())
 }
 
@@ -341,8 +571,13 @@ fn create_routine(
     schedule: String,
 ) -> Result<Vec<RoutineView>, String> {
     with_core(&state, |core, _planner| {
-        core.create_routine(name.trim(), objective.trim(), folder.trim(), schedule.trim())
-            .map_err(|e| e.to_string())?;
+        core.create_routine(
+            name.trim(),
+            objective.trim(),
+            folder.trim(),
+            schedule.trim(),
+        )
+        .map_err(|e| e.to_string())?;
         routines_view(core)
     })
 }
@@ -410,7 +645,6 @@ fn notify(app: tauri::AppHandle, title: String, body: String) -> Result<(), Stri
         .map_err(|e| e.to_string())
 }
 
-
 fn home_client(core: &AgentCore) -> Result<agentflow_smart_home::HomeAssistantClient, String> {
     let base_url = core
         .get_setting("home.base_url")
@@ -443,9 +677,9 @@ fn get_home_config(state: State<'_, SharedState>) -> Result<HomeConfigView, Stri
             .get_setting("home.base_url")
             .map_err(|e| e.to_string())?
             .unwrap_or_else(|| agentflow_smart_home::HomeConfig::default().base_url);
-        let version = home_client(core).and_then(|client| {
-            client.ping().map_err(|e| e.to_string())
-        }).ok();
+        let version = home_client(core)
+            .and_then(|client| client.ping().map_err(|e| e.to_string()))
+            .ok();
         Ok(HomeConfigView {
             has_token: version.is_some()
                 || keyring::Entry::new(KEYRING_SERVICE, KEYRING_HOME_USER)
@@ -541,7 +775,6 @@ fn propose_home_scene(
     })
 }
 
-
 fn load_gateway(core: &AgentCore) -> Result<agentflow_gateway::Gateway, String> {
     let devices: Vec<agentflow_gateway::PairedDevice> = core
         .get_setting("gateway.devices")
@@ -563,7 +796,11 @@ fn save_gateway(core: &AgentCore, gateway: &agentflow_gateway::Gateway) -> Resul
         .map_err(|e| e.to_string())?;
     core.set_setting(
         "gateway.emergency_lock",
-        if gateway.emergency_lock() { "on" } else { "off" },
+        if gateway.emergency_lock() {
+            "on"
+        } else {
+            "off"
+        },
     )
     .map_err(|e| e.to_string())
 }
@@ -638,10 +875,7 @@ fn revoke_device(state: State<'_, SharedState>, id: String) -> Result<GatewayVie
 }
 
 #[tauri::command]
-fn set_emergency_lock(
-    state: State<'_, SharedState>,
-    on: bool,
-) -> Result<GatewayView, String> {
+fn set_emergency_lock(state: State<'_, SharedState>, on: bool) -> Result<GatewayView, String> {
     with_core(&state, |core, _planner| {
         let mut gateway = load_gateway(core)?;
         gateway.set_emergency_lock(on);
@@ -711,7 +945,6 @@ fn poll_remote_commands(
     })
 }
 
-
 /// Estado real dos adaptadores de interoperabilidade.
 #[tauri::command]
 fn adapter_statuses() -> Vec<agentflow_interop::AdapterStatus> {
@@ -773,6 +1006,11 @@ pub fn run() {
             foundation_status,
             get_provider_config,
             save_provider_config,
+            list_provider_profiles,
+            save_provider_profile,
+            delete_provider_profile,
+            set_active_provider,
+            test_provider_profile,
             propose_task,
             approve_task,
             deny_task,

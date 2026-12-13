@@ -200,6 +200,288 @@ fn parse_chat_response(body: &serde_json::Value) -> Result<ChatResponse, Provide
     Ok(ChatResponse { text, tool_calls })
 }
 
+/// Preset de provedor conhecido: preenche URL/modelo na interface e aponta
+/// a página oficial onde o usuário gera a própria chave. Todos falam o
+/// formato compatível com `OpenAI` de *chat completions*.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProviderPreset {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub base_url: &'static str,
+    pub default_model: &'static str,
+    /// Página oficial para gerar a chave (ou baixar, no caso local).
+    pub key_url: &'static str,
+    /// `false` apenas para provedor local sem chave (Ollama).
+    pub requires_key: bool,
+}
+
+/// Presets oferecidos na interface, na ordem de exibição.
+#[must_use]
+pub fn provider_presets() -> Vec<ProviderPreset> {
+    vec![
+        ProviderPreset {
+            id: "gemini",
+            name: "Google Gemini",
+            base_url: "https://generativelanguage.googleapis.com/v1beta/openai/",
+            default_model: "gemini-2.5-flash",
+            key_url: "https://aistudio.google.com/apikey",
+            requires_key: true,
+        },
+        ProviderPreset {
+            id: "openai",
+            name: "OpenAI",
+            base_url: "https://api.openai.com/v1",
+            default_model: "gpt-4o-mini",
+            key_url: "https://platform.openai.com/api-keys",
+            requires_key: true,
+        },
+        ProviderPreset {
+            id: "anthropic",
+            name: "Anthropic Claude",
+            base_url: "https://api.anthropic.com/v1/",
+            default_model: "claude-sonnet-4-5",
+            key_url: "https://console.anthropic.com/settings/keys",
+            requires_key: true,
+        },
+        ProviderPreset {
+            id: "openrouter",
+            name: "OpenRouter",
+            base_url: "https://openrouter.ai/api/v1",
+            default_model: "openai/gpt-4o-mini",
+            key_url: "https://openrouter.ai/keys",
+            requires_key: true,
+        },
+        ProviderPreset {
+            id: "groq",
+            name: "Groq",
+            base_url: "https://api.groq.com/openai/v1",
+            default_model: "llama-3.3-70b-versatile",
+            key_url: "https://console.groq.com/keys",
+            requires_key: true,
+        },
+        ProviderPreset {
+            id: "ollama",
+            name: "Ollama (local)",
+            base_url: "http://localhost:11434/v1",
+            default_model: "llama3.2",
+            key_url: "https://ollama.com/download",
+            requires_key: false,
+        },
+        ProviderPreset {
+            id: "custom",
+            name: "Personalizado",
+            base_url: "",
+            default_model: "",
+            key_url: "",
+            requires_key: true,
+        },
+    ]
+}
+
+/// Um perfil de provedor salvo pelo usuário. **Não contém a chave**: ela
+/// fica somente no cofre do sistema operacional, associada ao `id`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderProfile {
+    pub id: String,
+    pub name: String,
+    /// Id do preset (`gemini`, `openai`, …, `custom`).
+    pub provider: String,
+    pub base_url: String,
+    pub model: String,
+    pub active: bool,
+}
+
+impl ProviderProfile {
+    /// Este perfil pode funcionar sem chave no cofre? Só provedor local
+    /// (Ollama ou URL em `localhost`/`127.0.0.1`).
+    #[must_use]
+    pub fn key_optional(&self) -> bool {
+        self.provider == "ollama"
+            || self.base_url.contains("://localhost")
+            || self.base_url.contains("://127.0.0.1")
+    }
+}
+
+/// Coleção de perfis com exatamente um ativo (quando há perfis).
+/// Persistida como JSON nas settings não secretas; chaves nunca entram aqui.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ProviderProfiles {
+    pub profiles: Vec<ProviderProfile>,
+}
+
+impl ProviderProfiles {
+    /// Migração suave da configuração antiga de provedor único: vira o
+    /// primeiro perfil, já ativo. A chave antiga é movida no cofre pela
+    /// casca desktop — aqui só entram os dados não secretos.
+    #[must_use]
+    pub fn from_legacy(id: String, base_url: String, model: String) -> Self {
+        let provider = provider_presets()
+            .into_iter()
+            .find(|preset| {
+                !preset.base_url.is_empty()
+                    && base_url.trim_end_matches('/') == preset.base_url.trim_end_matches('/')
+            })
+            .map_or_else(|| "custom".to_owned(), |preset| preset.id.to_owned());
+        let name = provider_presets()
+            .into_iter()
+            .find(|preset| preset.id == provider)
+            .map_or_else(|| "Provedor".to_owned(), |preset| preset.name.to_owned());
+        Self {
+            profiles: vec![ProviderProfile {
+                id,
+                name,
+                provider,
+                base_url,
+                model,
+                active: true,
+            }],
+        }
+    }
+
+    #[must_use]
+    pub fn active(&self) -> Option<&ProviderProfile> {
+        self.profiles
+            .iter()
+            .find(|profile| profile.active)
+            .or_else(|| self.profiles.first())
+    }
+
+    /// Cria ou atualiza um perfil. O primeiro perfil vira o ativo; editar o
+    /// ativo mantém a ativação. Devolve `true` se foi criação.
+    pub fn upsert(&mut self, mut profile: ProviderProfile) -> bool {
+        if let Some(existing) = self.profiles.iter_mut().find(|p| p.id == profile.id) {
+            profile.active = existing.active;
+            *existing = profile;
+            false
+        } else {
+            profile.active = self.profiles.is_empty();
+            self.profiles.push(profile);
+            true
+        }
+    }
+
+    /// Ativa um perfil e desativa os demais. `false` se o id não existe.
+    pub fn set_active(&mut self, id: &str) -> bool {
+        if !self.profiles.iter().any(|p| p.id == id) {
+            return false;
+        }
+        for profile in &mut self.profiles {
+            profile.active = profile.id == id;
+        }
+        true
+    }
+
+    /// Remove um perfil; se era o ativo, o primeiro restante assume.
+    /// Devolve o perfil removido, se existia.
+    pub fn remove(&mut self, id: &str) -> Option<ProviderProfile> {
+        let index = self.profiles.iter().position(|p| p.id == id)?;
+        let removed = self.profiles.remove(index);
+        if removed.active {
+            if let Some(first) = self.profiles.first_mut() {
+                first.active = true;
+            }
+        }
+        Some(removed)
+    }
+}
+
+impl OpenAiCompatibleProvider {
+    /// Teste real e mínimo de conexão/chave: `GET {base}/models`; se o
+    /// provedor não expõe esse endpoint (404/405), tenta um *chat
+    /// completion* de 1 token. Devolve mensagem legível; a chave nunca
+    /// aparece no retorno nem no erro.
+    ///
+    /// # Errors
+    /// Rede ou recusa HTTP do provedor (ex.: chave inválida → 401/403).
+    pub fn test_connection(&self) -> Result<String, ProviderError> {
+        let base = self.config.base_url.trim_end_matches('/');
+        let request =
+            ureq::get(&format!("{base}/models")).timeout(std::time::Duration::from_secs(30));
+        let request = if self.api_key.is_empty() {
+            request
+        } else {
+            request.set("Authorization", &format!("Bearer {}", self.api_key))
+        };
+        match request.call() {
+            Ok(response) => {
+                let count = response
+                    .into_json::<serde_json::Value>()
+                    .ok()
+                    .and_then(|body| {
+                        body.get("data")
+                            .and_then(serde_json::Value::as_array)
+                            .map(Vec::len)
+                    });
+                Ok(match count {
+                    Some(total) => format!(
+                        "Conexão OK: o provedor aceitou a chave e listou {total} modelo(s). Modelo configurado: {}.",
+                        self.config.model
+                    ),
+                    None => format!(
+                        "Conexão OK: o provedor respondeu. Modelo configurado: {}.",
+                        self.config.model
+                    ),
+                })
+            }
+            Err(ureq::Error::Status(status, response)) if status == 404 || status == 405 => {
+                let _ = response.into_string();
+                self.test_via_chat()
+            }
+            Err(ureq::Error::Status(status, response)) => Err(ProviderError::Http {
+                status,
+                body: self.scrub(&response.into_string().unwrap_or_default()),
+            }),
+            Err(ureq::Error::Transport(transport)) => {
+                Err(ProviderError::Network(transport.to_string()))
+            }
+        }
+    }
+
+    fn test_via_chat(&self) -> Result<String, ProviderError> {
+        let url = format!(
+            "{}/chat/completions",
+            self.config.base_url.trim_end_matches('/')
+        );
+        let request = ureq::post(&url)
+            .timeout(std::time::Duration::from_secs(30))
+            .set("Content-Type", "application/json");
+        let request = if self.api_key.is_empty() {
+            request
+        } else {
+            request.set("Authorization", &format!("Bearer {}", self.api_key))
+        };
+        let payload = serde_json::json!({
+            "model": self.config.model,
+            "messages": [{"role": "user", "content": "ping"}],
+            "max_tokens": 1,
+        });
+        match request.send_json(payload) {
+            Ok(_) => Ok(format!(
+                "Conexão OK: o modelo {} respondeu ao teste.",
+                self.config.model
+            )),
+            Err(ureq::Error::Status(status, response)) => Err(ProviderError::Http {
+                status,
+                body: self.scrub(&response.into_string().unwrap_or_default()),
+            }),
+            Err(ureq::Error::Transport(transport)) => {
+                Err(ProviderError::Network(transport.to_string()))
+            }
+        }
+    }
+
+    /// Remove qualquer eco da chave e limita o tamanho do corpo de erro.
+    fn scrub(&self, body: &str) -> String {
+        let cleaned = if self.api_key.is_empty() {
+            body.to_owned()
+        } else {
+            body.replace(&self.api_key, "[chave omitida]")
+        };
+        cleaned.chars().take(300).collect()
+    }
+}
+
 /// Provedor determinístico para testes e desenvolvimento sem chave.
 /// Não é IA: propõe `files.list` quando o objetivo menciona arquivos/pasta
 /// e uma pasta foi informada no contexto. A interface o identifica como
@@ -400,5 +682,113 @@ mod tests {
         handle.join().unwrap();
         assert_eq!(response.tool_calls[0].name, "files.list");
         assert_eq!(response.tool_calls[0].arguments["path"], "/tmp");
+    }
+
+    fn profile(id: &str, provider: &str) -> ProviderProfile {
+        ProviderProfile {
+            id: id.to_owned(),
+            name: format!("Perfil {id}"),
+            provider: provider.to_owned(),
+            base_url: "https://exemplo.invalid/v1".to_owned(),
+            model: "modelo".to_owned(),
+            active: false,
+        }
+    }
+
+    #[test]
+    fn perfis_criar_listar_ativar_apagar() {
+        let mut profiles = ProviderProfiles::default();
+        assert!(profiles.active().is_none());
+        assert!(profiles.upsert(profile("a", "gemini")));
+        assert!(profiles.upsert(profile("b", "openai")));
+        // Primeiro perfil nasce ativo; o segundo, não.
+        assert_eq!(profiles.active().unwrap().id, "a");
+        // Editar não muda a ativação nem duplica.
+        let mut edited = profile("a", "gemini");
+        edited.model = "outro-modelo".to_owned();
+        assert!(!profiles.upsert(edited));
+        assert_eq!(profiles.profiles.len(), 2);
+        assert_eq!(profiles.active().unwrap().model, "outro-modelo");
+        // Ativar troca o ativo; id inexistente não muda nada.
+        assert!(profiles.set_active("b"));
+        assert_eq!(profiles.active().unwrap().id, "b");
+        assert!(!profiles.set_active("zzz"));
+        assert_eq!(profiles.active().unwrap().id, "b");
+        // Apagar o ativo promove o restante; apagar o último esvazia.
+        assert_eq!(profiles.remove("b").unwrap().id, "b");
+        assert_eq!(profiles.active().unwrap().id, "a");
+        assert!(profiles.remove("a").is_some());
+        assert!(profiles.active().is_none());
+        assert!(profiles.remove("a").is_none());
+    }
+
+    #[test]
+    fn migracao_da_config_antiga_vira_primeiro_perfil_ativo() {
+        let profiles = ProviderProfiles::from_legacy(
+            "legado-1".to_owned(),
+            "https://generativelanguage.googleapis.com/v1beta/openai/".to_owned(),
+            "gemini-2.5-flash".to_owned(),
+        );
+        let active = profiles.active().unwrap();
+        assert_eq!(active.provider, "gemini");
+        assert_eq!(active.name, "Google Gemini");
+        assert!(active.active);
+        // URL desconhecida vira perfil personalizado, sem perder dados.
+        let custom = ProviderProfiles::from_legacy(
+            "legado-2".to_owned(),
+            "https://meu-servidor.exemplo/v1".to_owned(),
+            "modelo-x".to_owned(),
+        );
+        assert_eq!(custom.active().unwrap().provider, "custom");
+        assert_eq!(custom.active().unwrap().model, "modelo-x");
+    }
+
+    #[test]
+    fn presets_tem_link_oficial_e_ollama_sem_chave() {
+        let presets = provider_presets();
+        assert_eq!(presets.len(), 7);
+        for preset in &presets {
+            if preset.id != "custom" {
+                assert!(preset.key_url.starts_with("https://"), "{}", preset.id);
+                assert!(!preset.base_url.is_empty(), "{}", preset.id);
+                assert!(!preset.default_model.is_empty(), "{}", preset.id);
+            }
+        }
+        let ollama = presets.iter().find(|p| p.id == "ollama").unwrap();
+        assert!(!ollama.requires_key);
+        let mut local = profile("l", "ollama");
+        local.base_url = ollama.base_url.to_owned();
+        assert!(local.key_optional());
+        assert!(!profile("g", "gemini").key_optional());
+    }
+
+    #[test]
+    fn teste_de_conexao_usa_models_e_nao_expoe_chave() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buffer = [0_u8; 8192];
+            let read = stream.read(&mut buffer).unwrap();
+            let request = String::from_utf8_lossy(&buffer[..read]).into_owned();
+            assert!(request.starts_with("GET /v1/models"), "{request}");
+            let body = "{\"data\":[{\"id\":\"m1\"},{\"id\":\"m2\"}]}";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+        });
+        let provider = OpenAiCompatibleProvider::new(
+            ProviderConfig {
+                base_url: format!("http://{addr}/v1"),
+                model: "modelo-teste".to_owned(),
+            },
+            "chave-de-teste".to_owned(),
+        );
+        let message = provider.test_connection().unwrap();
+        handle.join().unwrap();
+        assert!(message.contains("2 modelo(s)"), "{message}");
+        assert!(!message.contains("chave-de-teste"));
     }
 }
