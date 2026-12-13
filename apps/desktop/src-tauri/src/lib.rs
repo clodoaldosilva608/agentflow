@@ -14,7 +14,7 @@ use agentflow_ai_provider::{
     detect_provider_from_key, AiProvider, MockProvider, OpenAiCompatibleProvider, ProviderConfig,
     ProviderProfile, ProviderProfiles,
 };
-use agentflow_planner::{ExecutionReport, PendingPlan, Planner};
+use agentflow_planner::{ChatOutcome, ExecutionReport, PendingPlan, Planner};
 use serde::Serialize;
 use tauri::{Manager, State};
 
@@ -739,7 +739,7 @@ fn chat(
     state: State<'_, SharedState>,
     message: String,
     use_simulated: bool,
-) -> Result<String, String> {
+) -> Result<ChatOutcome, String> {
     with_core(&state, |core, planner| {
         let provider = build_provider(core, use_simulated)?;
         planner
@@ -1199,6 +1199,7 @@ fn export_sync(state: State<'_, SharedState>) -> Result<String, String> {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             // Banco local no diretório de dados do aplicativo. Se a abertura
             // falhar, o app abre mesmo assim e a tela mostra o núcleo como
@@ -1211,10 +1212,23 @@ pub fn run() {
                 std::fs::create_dir_all(&dir).ok()?;
                 AgentCore::open(&dir.join("agentflow.sqlite")).ok()
             });
-            app.manage(Mutex::new(AppState {
-                core,
-                planner: Planner::new(),
+            let mut planner = Planner::new();
+            let handle = app.handle().clone();
+            planner.set_system_executor(Box::new(move |tool_id, parameters| {
+                use tauri_plugin_opener::OpenerExt;
+                let target = agentflow_tool_runtime::system_target(tool_id, parameters)
+                    .map_err(|e| e.to_string())?;
+                handle
+                    .opener()
+                    .open_url(&target, None::<&str>)
+                    .map_err(|e| e.to_string())?;
+                Ok(serde_json::json!({
+                    "opened": target,
+                    "verified": true,
+                    "note": "o sistema operacional aceitou abrir o destino"
+                }))
             }));
+            app.manage(Mutex::new(AppState { core, planner }));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

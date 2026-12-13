@@ -4,6 +4,7 @@
 //! verifica o resultado antes de declarar sucesso. Primeira ferramenta real:
 //! `files.list` (somente leitura).
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use agentflow_shared_contracts::{Platform, RiskLevel, ToolManifest};
@@ -441,5 +442,338 @@ mod extra_tests {
         assert!(matches!(error, Err(RuntimeError::OutOfScope(_))));
         std::fs::remove_dir_all(granted).unwrap();
         std::fs::remove_dir_all(outside).unwrap();
+    }
+}
+
+// ---------- Ferramentas system.* (abrir no aparelho) ----------
+// A validação e a montagem do destino vivem aqui (testável sem SO);
+// quem abre de verdade é a casca Tauri (tauri-plugin-opener), após
+// aprovação. Verificação honesta: o SO aceitou abrir o destino.
+
+pub const SYSTEM_OPEN_URL_ID: &str = "system.open_url";
+pub const SYSTEM_WEB_SEARCH_ID: &str = "system.web_search";
+pub const SYSTEM_OPEN_MAPS_ID: &str = "system.open_maps";
+pub const SYSTEM_CALL_ID: &str = "system.call";
+pub const SYSTEM_WHATSAPP_ID: &str = "system.whatsapp";
+pub const SYSTEM_EMAIL_ID: &str = "system.email";
+
+fn system_manifest(
+    id: &str,
+    description: &str,
+    properties: &serde_json::Value,
+    required: &[&str],
+    risk: RiskLevel,
+    permission: &str,
+) -> ToolManifest {
+    ToolManifest {
+        id: id.to_owned(),
+        version: "0.1.0".to_owned(),
+        description: description.to_owned(),
+        input_schema: serde_json::json!({
+            "type": "object", "properties": properties.clone(), "required": required
+        }),
+        platforms: vec![Platform::Any],
+        risk,
+        required_permissions: vec![permission.to_owned()],
+        idempotent: false,
+        verification: "o sistema operacional aceitou abrir o destino".to_owned(),
+    }
+}
+
+/// Manifestos das ferramentas `system.*`.
+#[must_use]
+pub fn system_manifests() -> Vec<ToolManifest> {
+    vec![
+        system_manifest(
+            SYSTEM_OPEN_URL_ID,
+            "Abre um endereço https/http no navegador padrão do aparelho",
+            &serde_json::json!({ "url": { "type": "string" } }),
+            &["url"],
+            RiskLevel::Medium,
+            "system:open-url",
+        ),
+        system_manifest(
+            SYSTEM_WEB_SEARCH_ID,
+            "Abre o navegador com uma busca na web (sem consulta, abre a página inicial de busca)",
+            &serde_json::json!({ "query": { "type": "string" } }),
+            &[],
+            RiskLevel::Medium,
+            "system:open-url",
+        ),
+        system_manifest(
+            SYSTEM_OPEN_MAPS_ID,
+            "Abre o aplicativo de mapas buscando um lugar ou endereço",
+            &serde_json::json!({ "query": { "type": "string" } }),
+            &["query"],
+            RiskLevel::Medium,
+            "system:open-url",
+        ),
+        system_manifest(
+            SYSTEM_CALL_ID,
+            "Abre o discador do aparelho com o número preenchido para ligar",
+            &serde_json::json!({ "number": { "type": "string" } }),
+            &["number"],
+            RiskLevel::High,
+            "system:call",
+        ),
+        system_manifest(
+            SYSTEM_WHATSAPP_ID,
+            "Abre o WhatsApp para um número, com mensagem opcional preenchida",
+            &serde_json::json!({
+                "number": { "type": "string" }, "message": { "type": "string" }
+            }),
+            &[],
+            RiskLevel::High,
+            "system:open-url",
+        ),
+        system_manifest(
+            SYSTEM_EMAIL_ID,
+            "Abre o aplicativo de e-mail com destinatário, assunto e corpo opcionais",
+            &serde_json::json!({
+                "to": { "type": "string" }, "subject": { "type": "string" },
+                "body": { "type": "string" }
+            }),
+            &[],
+            RiskLevel::Medium,
+            "system:open-url",
+        ),
+    ]
+}
+
+#[must_use]
+pub fn is_system_tool(tool_id: &str) -> bool {
+    matches!(
+        tool_id,
+        SYSTEM_OPEN_URL_ID
+            | SYSTEM_WEB_SEARCH_ID
+            | SYSTEM_OPEN_MAPS_ID
+            | SYSTEM_CALL_ID
+            | SYSTEM_WHATSAPP_ID
+            | SYSTEM_EMAIL_ID
+    )
+}
+
+fn percent_encode(value: &str) -> String {
+    let mut out = String::new();
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char);
+            }
+            _ => {
+                let _ = write!(out, "%{byte:02X}");
+            }
+        }
+    }
+    out
+}
+
+fn param<'a>(parameters: &'a serde_json::Value, key: &str) -> Option<&'a str> {
+    parameters
+        .get(key)
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+}
+
+fn invalid(message: &str) -> RuntimeError {
+    RuntimeError::InvalidParameters(message.to_owned())
+}
+
+/// Valida os parâmetros e monta o destino exato que será aberto.
+/// Esquemas perigosos (javascript:, file:, data:, intent:...) são
+/// recusados aqui, antes de qualquer aprovação.
+///
+/// # Errors
+/// Parâmetro ausente ou inválido (URL, número, e-mail).
+pub fn system_target(
+    tool_id: &str,
+    parameters: &serde_json::Value,
+) -> Result<String, RuntimeError> {
+    match tool_id {
+        SYSTEM_OPEN_URL_ID => {
+            let raw = param(parameters, "url").ok_or_else(|| invalid("url ausente"))?;
+            let url = if raw.contains("://") {
+                raw.to_owned()
+            } else {
+                format!("https://{raw}")
+            };
+            let lower = url.to_lowercase();
+            if !(lower.starts_with("https://") || lower.starts_with("http://")) {
+                return Err(invalid(
+                    "só abro endereços https/http; esquema recusado por segurança",
+                ));
+            }
+            let host = url
+                .split("://")
+                .nth(1)
+                .unwrap_or_default()
+                .split(['/', '?', '#'])
+                .next()
+                .unwrap_or_default();
+            if host.is_empty() || host.contains(char::is_whitespace) || !host.contains('.') {
+                return Err(invalid("endereço sem domínio válido"));
+            }
+            if url.contains(char::is_whitespace) {
+                return Err(invalid("endereço com espaços"));
+            }
+            Ok(url)
+        }
+        SYSTEM_WEB_SEARCH_ID => Ok(match param(parameters, "query") {
+            Some(query) => format!("https://www.google.com/search?q={}", percent_encode(query)),
+            None => "https://www.google.com/".to_owned(),
+        }),
+        SYSTEM_OPEN_MAPS_ID => {
+            let query = param(parameters, "query").ok_or_else(|| invalid("query ausente"))?;
+            Ok(format!(
+                "https://www.google.com/maps/search/?api=1&query={}",
+                percent_encode(query)
+            ))
+        }
+        SYSTEM_CALL_ID => {
+            let number = clean_number(
+                param(parameters, "number").ok_or_else(|| invalid("number ausente"))?,
+            )?;
+            Ok(format!("tel:{number}"))
+        }
+        SYSTEM_WHATSAPP_ID => {
+            let mut url = match param(parameters, "number") {
+                Some(raw) => format!(
+                    "https://wa.me/{}",
+                    clean_number(raw)?.trim_start_matches('+')
+                ),
+                None => "https://wa.me/".to_owned(),
+            };
+            if let Some(message) = param(parameters, "message") {
+                {
+                    let _ = write!(url, "?text={}", percent_encode(message));
+                }
+            }
+            Ok(url)
+        }
+        SYSTEM_EMAIL_ID => {
+            let mut url = "mailto:".to_owned();
+            if let Some(to) = param(parameters, "to") {
+                if !to.contains('@') || to.contains(char::is_whitespace) {
+                    return Err(invalid("endereço de e-mail inválido"));
+                }
+                url.push_str(to);
+            }
+            let mut parts = Vec::new();
+            if let Some(subject) = param(parameters, "subject") {
+                parts.push(format!("subject={}", percent_encode(subject)));
+            }
+            if let Some(body) = param(parameters, "body") {
+                parts.push(format!("body={}", percent_encode(body)));
+            }
+            if !parts.is_empty() {
+                url.push('?');
+                url.push_str(&parts.join("&"));
+            }
+            Ok(url)
+        }
+        other => Err(RuntimeError::UnknownTool(other.to_owned())),
+    }
+}
+
+fn clean_number(raw: &str) -> Result<String, RuntimeError> {
+    let mut cleaned = String::new();
+    for (index, ch) in raw.chars().enumerate() {
+        match ch {
+            '0'..='9' => cleaned.push(ch),
+            '+' if index == 0 => cleaned.push(ch),
+            ' ' | '-' | '(' | ')' | '.' => {}
+            _ => return Err(invalid("número de telefone inválido")),
+        }
+    }
+    let digits = cleaned.chars().filter(char::is_ascii_digit).count();
+    if !(3..=15).contains(&digits) {
+        return Err(invalid("número de telefone com tamanho inválido"));
+    }
+    Ok(cleaned)
+}
+
+#[cfg(test)]
+mod system_tests {
+    use super::*;
+
+    #[test]
+    fn open_url_aceita_https_e_completa_dominio() {
+        let target = system_target(
+            SYSTEM_OPEN_URL_ID,
+            &serde_json::json!({ "url": "example.com/pagina" }),
+        )
+        .unwrap();
+        assert_eq!(target, "https://example.com/pagina");
+    }
+
+    #[test]
+    fn esquemas_perigosos_sao_recusados() {
+        for url in [
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "data:text/html,oi",
+            "intent://scan#Intent;scheme=zxing;end",
+            "https://sem-dominio",
+        ] {
+            assert!(
+                system_target(SYSTEM_OPEN_URL_ID, &serde_json::json!({ "url": url })).is_err(),
+                "deveria recusar {url}"
+            );
+        }
+    }
+
+    #[test]
+    fn busca_e_mapas_codificam_a_consulta() {
+        assert_eq!(
+            system_target(
+                SYSTEM_WEB_SEARCH_ID,
+                &serde_json::json!({ "query": "preço do café & açúcar" })
+            )
+            .unwrap(),
+            "https://www.google.com/search?q=pre%C3%A7o%20do%20caf%C3%A9%20%26%20a%C3%A7%C3%BAcar"
+        );
+        assert_eq!(
+            system_target(SYSTEM_WEB_SEARCH_ID, &serde_json::json!({})).unwrap(),
+            "https://www.google.com/"
+        );
+        assert!(system_target(
+            SYSTEM_OPEN_MAPS_ID,
+            &serde_json::json!({ "query": "praia de boa viagem" })
+        )
+        .unwrap()
+        .contains("query=praia%20de%20boa%20viagem"));
+    }
+
+    #[test]
+    fn ligacao_whatsapp_e_email_validam() {
+        assert_eq!(
+            system_target(
+                SYSTEM_CALL_ID,
+                &serde_json::json!({ "number": "+55 (81) 99999-0000" })
+            )
+            .unwrap(),
+            "tel:+5581999990000"
+        );
+        assert!(system_target(SYSTEM_CALL_ID, &serde_json::json!({ "number": "abc" })).is_err());
+        assert_eq!(
+            system_target(
+                SYSTEM_WHATSAPP_ID,
+                &serde_json::json!({ "number": "5581999990000", "message": "olá mundo" })
+            )
+            .unwrap(),
+            "https://wa.me/5581999990000?text=ol%C3%A1%20mundo"
+        );
+        assert_eq!(
+            system_target(
+                SYSTEM_EMAIL_ID,
+                &serde_json::json!({ "to": "a@b.com", "subject": "oi você" })
+            )
+            .unwrap(),
+            "mailto:a@b.com?subject=oi%20voc%C3%AA"
+        );
+        assert!(
+            system_target(SYSTEM_EMAIL_ID, &serde_json::json!({ "to": "sem-arroba" })).is_err()
+        );
     }
 }

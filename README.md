@@ -97,6 +97,23 @@ Todas as 23 telas individuais estão em
 > iOS ainda não tem binário: exige macOS/Xcode e conta de desenvolvedor
 > Apple. Nada aqui finge o contrário.
 
+### Pedir ações no chat e por voz
+
+O AGENTFLOW executa tarefas reais no aparelho — sempre com a sua
+aprovação antes. Peça no **Chat** ou na tela de **Voz**, por exemplo:
+
+- "Abre meu navegador" / "Pesquisa preço do café" / "Abre o site exemplo.com"
+- "Abre mapas, rota para a praia" / "Liga para 81 99999-0000"
+- "Manda WhatsApp para 5581999990000 dizendo oi" / "Abre o e-mail"
+
+A IA propõe a ação, o cartão mostra **exatamente o que vai acontecer**
+(endereço, número, destino) e nada executa sem você tocar em
+**Aprovar**. Rejeitar/cancelar não executa nada, e o Kill Switch
+bloqueia tudo. Abrir um aplicativo arbitrário pelo nome ainda não é
+suportado (no Android isso exige intent/pacote específico); navegador,
+busca, mapas, discador, WhatsApp e e-mail abrem pelo destino padrão
+do sistema.
+
 ### Provedores de IA e chaves de API
 
 Em **Configurações → Provedores de IA** você pode guardar **várias chaves**,

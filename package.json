@@ -11,7 +11,7 @@
     "dev:desktop": "npm run dev --workspace @agentflow/desktop",
     "typecheck": "npm run typecheck --workspaces --if-present"
   },
-  "version": "0.9.7",
+  "version": "0.9.8",
   "workspaces": [
     "apps/desktop",
     "packages/design-system"

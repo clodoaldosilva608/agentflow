@@ -4,7 +4,8 @@
   "identifier": "default",
   "permissions": [
     "core:default",
-    "notification:default"
+    "notification:default",
+    "opener:default"
   ],
   "windows": [
     "main"
