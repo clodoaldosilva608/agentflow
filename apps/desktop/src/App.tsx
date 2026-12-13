@@ -33,7 +33,8 @@ const ROADMAP = [
   { phase: "Fase 2", label: "Provedor de IA, planner e primeira ferramenta real", state: "concluída" },
   { phase: "Fase 5", label: "Assistente: chat, voz por botão, rotinas e notificações", state: "concluída" },
   { phase: "Fase 6", label: "Casa inteligente local com Home Assistant", state: "concluída" },
-  { phase: "Fase 7", label: "Controle remoto seguro com gateway", state: "em andamento" },
+  { phase: "Fase 7", label: "Controle remoto seguro com gateway", state: "concluída" },
+  { phase: "Fases 8–10", label: "Interoperabilidade, mobile, plugins e sync", state: "em andamento" },
   { phase: "Fase 5", label: "Assistente por voz e texto", state: "planejada" },
   { phase: "Fase 6–7", label: "Casa inteligente e controle remoto seguro", state: "planejada" },
   { phase: "Fase 8", label: "Interoperabilidade MCP, AG-UI, Muse, OpenBot e Dots", state: "planejada" },
@@ -508,6 +509,32 @@ export function App() {
               else setNotice("Nenhum comando remoto válido pendente.");
             })}>Buscar comandos remotos</button>
           </div>
+        </section>
+
+
+        <section className="card" aria-label="Agentes e interoperabilidade">
+          <h2>Agentes e interoperabilidade</h2>
+          <p className="muted">
+            MCP expõe as ferramentas do AGENTFLOW como propostas aprovaveis —
+            agente externo nunca executa direto. Adaptadores sem API pública
+            comprovada aparecem como indisponíveis, sem fingir integração.
+          </p>
+          <div className="actions">
+            <button className="btn" disabled={busy} onClick={() => run(async () => {
+              const statuses = await invoke<{ name: string; available: boolean; note: string }[]>("adapter_statuses");
+              setNotice(statuses.map((a) => `${a.available ? "✅" : "⏳"} ${a.name}: ${a.note}`).join(" · "));
+            })}>Ver adaptadores</button>
+            <button className="btn" disabled={busy} onClick={() => run(async () => {
+              const bundle = await invoke<string>("export_sync");
+              setNotice(`Pacote de sync seletiva gerado (${bundle.length} caracteres, sem segredos, com checksum).`);
+            })}>Exportar sync seletiva</button>
+          </div>
+          <p className="muted">
+            Plugins de terceiros não herdam permissões: cada capacidade exige
+            concessão sua, e capacidade crítica não é concedível a plugin.
+            Mobile (Android/iOS) compartilha núcleo e interface via Tauri;
+            binário mobile ainda não publicado — ver <code>apps/mobile</code>.
+          </p>
         </section>
 
         <section className="card" aria-label="Memória e segurança">

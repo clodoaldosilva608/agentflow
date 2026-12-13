@@ -711,6 +711,46 @@ fn poll_remote_commands(
     })
 }
 
+
+/// Estado real dos adaptadores de interoperabilidade.
+#[tauri::command]
+fn adapter_statuses() -> Vec<agentflow_interop::AdapterStatus> {
+    agentflow_interop::adapter_statuses()
+}
+
+/// Exporta pacote de sync seletiva (memória e rotinas), sem segredos,
+/// com checksum de integridade.
+#[tauri::command]
+fn export_sync(state: State<'_, SharedState>) -> Result<String, String> {
+    with_core(&state, |core, _planner| {
+        let memory: Vec<serde_json::Value> = core
+            .list_memory()
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .map(|(id, text)| serde_json::json!({ "id": id.to_string(), "text": text }))
+            .collect();
+        let routines: Vec<serde_json::Value> = core
+            .list_routines()
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .map(|(id, name, objective, folder, schedule, enabled)| {
+                serde_json::json!({
+                    "id": id.to_string(), "name": name, "objective": objective,
+                    "folder": folder, "schedule": schedule, "enabled": enabled
+                })
+            })
+            .collect();
+        let mut data = serde_json::Map::new();
+        data.insert("memory".to_owned(), serde_json::Value::Array(memory));
+        data.insert("routines".to_owned(), serde_json::Value::Array(routines));
+        let bundle = agentflow_plugins::build_sync_bundle(
+            vec!["memory".to_owned(), "routines".to_owned()],
+            data,
+        );
+        serde_json::to_string_pretty(&bundle).map_err(|e| e.to_string())
+    })
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -758,7 +798,9 @@ pub fn run() {
             pair_device,
             revoke_device,
             set_emergency_lock,
-            poll_remote_commands
+            poll_remote_commands,
+            adapter_statuses,
+            export_sync
         ])
         .run(tauri::generate_context!())
         .expect("erro ao executar o AGENTFLOW Desktop");

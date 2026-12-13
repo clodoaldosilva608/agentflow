@@ -5,6 +5,21 @@ versionamento semântico a partir da primeira release.
 
 ## Não lançado
 
+## 0.7.0 — 2026-12-13
+
+### Fases 8–10 — Interoperabilidade, mobile, plugins e sync
+
+- **Fase 8**: servidor MCP (JSON-RPC) expondo as ferramentas como
+  propostas aprovaveis — agente externo nunca executa direto; eventos
+  AG-UI em SSE; delegação via webhook do usuário; adaptadores
+  Muse/OpenBot/Dots declarados indisponíveis sem API pública presumida.
+- **Fase 9**: base mobile documentada (`apps/mobile/README.md`) — núcleo e
+  interface compartilhados via Tauri, limites honestos de iOS/Android e
+  caminho de publicação; binário mobile ainda não publicado.
+- **Fase 10**: plugins com manifesto validado e permissões isoladas (sem
+  herança, capacidade crítica não concedível) e sync seletiva por
+  categoria, sem segredos e com checksum SHA-256.
+
 ## 0.4.0 — 2026-12-13
 
 ### Fase 7 — Controle remoto seguro (gateway)

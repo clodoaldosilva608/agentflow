@@ -1,6 +1,6 @@
 [package]
 name = "agentflow-desktop"
-version = "0.4.0"
+version = "0.7.0"
 edition = "2021"
 license = "Apache-2.0"
 description = "AGENTFLOW Desktop (Tauri 2)"
@@ -21,6 +21,8 @@ agentflow-planner = { path = "../../../crates/planner" }
 agentflow-smart-home = { path = "../../../crates/smart-home" }
 agentflow-gateway = { path = "../../../crates/gateway" }
 agentflow-shared-contracts = { path = "../../../crates/shared-contracts" }
+agentflow-interop = { path = "../../../crates/interop" }
+agentflow-plugins = { path = "../../../crates/plugins" }
 serde_json = "1"
 uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
