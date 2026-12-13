@@ -107,6 +107,40 @@ impl Planner {
         }
     }
 
+    /// Conversa contínua com o assistente, com histórico e memória como
+    /// contexto. Chat não executa ferramenta: para agir, o usuário pede uma
+    /// tarefa e aprova a proposta.
+    ///
+    /// # Errors
+    /// Kill Switch ligado, provedor ou núcleo.
+    pub fn chat(
+        &self,
+        core: &AgentCore,
+        provider: &dyn AiProvider,
+        message: &str,
+    ) -> Result<String, PlannerError> {
+        if core.kill_switch_on()? {
+            return Err(PlannerError::KillSwitchOn);
+        }
+        let mut messages = vec![ChatMessage::system(format!(
+            "{SYSTEM_PROMPT}{}",
+            memory_context(core)?
+        ))];
+        for (role, content) in core.recent_messages(20)? {
+            messages.push(ChatMessage { role, content });
+        }
+        messages.push(ChatMessage::user(message.to_owned()));
+        let response = provider.chat(&messages, &[])?;
+        let reply = response
+            .text
+            .unwrap_or_else(|| "Sem resposta do provedor.".to_owned());
+        if let Ok(conversation) = core.create_conversation("chat") {
+            let _ = core.add_message(conversation, "user", message);
+            let _ = core.add_message(conversation, "assistant", &reply);
+        }
+        Ok(reply)
+    }
+
     /// Pede ao modelo uma proposta para o objetivo e submete à política.
     /// Nada executa aqui: devolve o plano para o usuário aprovar ou negar
     /// (ou executa de imediato apenas se a política permitir com concessão
@@ -503,5 +537,13 @@ mod tests {
             .unwrap()
             .contains("Vendas subiram"));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn chat_responde_e_guarda_historico() {
+        let core = AgentCore::open_in_memory().unwrap();
+        let planner = Planner::new();
+        let reply = planner.chat(&core, &MockProvider, "Olá, agente").unwrap();
+        assert!(reply.contains("simulado"));
+        assert_eq!(core.recent_messages(10).unwrap().len(), 2);
     }
 }

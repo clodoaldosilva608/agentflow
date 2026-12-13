@@ -30,7 +30,8 @@ type LoadState =
 const ROADMAP = [
   { phase: "Fase 0", label: "Auditoria e planejamento", state: "concluída" },
   { phase: "Fase 1", label: "Fundação: monorepo, contratos, SQLite, UI base", state: "concluída" },
-  { phase: "Fase 2", label: "Provedor de IA, planner e primeira ferramenta real", state: "em andamento" },
+  { phase: "Fase 2", label: "Provedor de IA, planner e primeira ferramenta real", state: "concluída" },
+  { phase: "Fase 5", label: "Assistente: chat, voz por botão, rotinas e notificações", state: "em andamento" },
   { phase: "Fase 5", label: "Assistente por voz e texto", state: "planejada" },
   { phase: "Fase 6–7", label: "Casa inteligente e controle remoto seguro", state: "planejada" },
   { phase: "Fase 8", label: "Interoperabilidade MCP, AG-UI, Muse, OpenBot e Dots", state: "planejada" },
@@ -43,6 +44,27 @@ const ROADMAP = [
  * o roadmap. Nenhum botão aqui finge executar tarefa, controlar dispositivo
  * ou conversar com IA — isso entra nas fases seguintes, com teste.
  */
+type SpeechRecognitionLike = {
+  lang: string; interimResults: boolean; continuous: boolean;
+  onresult: ((event: { results: { [i: number]: { [j: number]: { transcript: string } } } }) => void) | null;
+  onerror: (() => void) | null; onend: (() => void) | null;
+  start: () => void; stop: () => void;
+};
+
+function speechRecognition(): SpeechRecognitionLike | null {
+  const w = window as unknown as Record<string, unknown>;
+  const Ctor = (w.SpeechRecognition ?? w.webkitSpeechRecognition) as
+    | (new () => SpeechRecognitionLike) | undefined;
+  return Ctor ? new Ctor() : null;
+}
+
+function speak(text: string) {
+  if (!("speechSynthesis" in window)) return;
+  const utterance = new SpeechSynthesisUtterance(text);
+  utterance.lang = "pt-BR";
+  window.speechSynthesis.speak(utterance);
+}
+
 export function App() {
   const [load, setLoad] = useState<LoadState>({ kind: "loading" });
   const [provider, setProvider] = useState<ProviderConfigView | null>(null);
@@ -59,6 +81,13 @@ export function App() {
   const [memory, setMemory] = useState<{ id: string; kind: string; content: string }[]>([]);
   const [memoryText, setMemoryText] = useState("");
   const [killSwitch, setKillSwitch] = useState(false);
+  const [chatInput, setChatInput] = useState("");
+  const [chatLog, setChatLog] = useState<{ role: string; text: string }[]>([]);
+  const [listening, setListening] = useState(false);
+  const [speakReplies, setSpeakReplies] = useState(false);
+  const [routines, setRoutines] = useState<{ id: string; name: string; objective: string; folder: string; schedule: string; enabled: boolean }[]>([]);
+  const [routineName, setRoutineName] = useState("");
+  const [tasks, setTasks] = useState<{ id: string; objective: string; state: string }[]>([]);
   const [activity, setActivity] = useState<{ messages: [string, string][]; audit: { id: string; actor: string; action: string; decision: string; outcome: string }[] } | null>(null);
 
   const refreshPanels = async () => {
@@ -66,6 +95,8 @@ export function App() {
       setMemory(await invoke("list_memory"));
       const data = await invoke<{ messages: [string, string][]; audit: never[]; killSwitch: boolean }>("recent_activity");
       setActivity(data); setKillSwitch(data.killSwitch);
+      setRoutines(await invoke("list_routines"));
+      setTasks(await invoke("list_tasks"));
     } catch { /* modo navegador */ }
   };
 
@@ -95,7 +126,39 @@ export function App() {
   const approve = () => run(async () => {
     const result = await invoke<ExecutionReport>("approve_task", { useSimulated: simulated });
     setReport(result); setPlan(null);
+    try { await invoke("notify", { title: "AGENTFLOW", body: "Tarefa executada e verificada." }); } catch { /* notificação opcional */ }
+    void refreshPanels();
   });
+
+  const sendChat = (text: string) => run(async () => {
+    const message = text.trim();
+    if (!message) return;
+    setChatLog((log) => [...log, { role: "user", text: message }]);
+    setChatInput("");
+    const reply = await invoke<string>("chat", { message, useSimulated: simulated });
+    setChatLog((log) => [...log, { role: "assistant", text: reply }]);
+    if (speakReplies) speak(reply);
+  });
+
+  const listen = (target: "chat" | "objective") => {
+    const recognition = speechRecognition();
+    if (!recognition) {
+      setNotice("Reconhecimento de voz não é suportado neste ambiente. Use o texto ou um navegador/desktop compatível.");
+      return;
+    }
+    recognition.lang = "pt-BR";
+    recognition.interimResults = false;
+    recognition.continuous = false;
+    setListening(true);
+    recognition.onresult = (event) => {
+      const transcript = event.results[0][0].transcript;
+      if (target === "chat") void sendChat(transcript);
+      else setObjective(transcript);
+    };
+    recognition.onerror = () => { setListening(false); setNotice("Não consegui ouvir. Verifique o microfone e tente de novo."); };
+    recognition.onend = () => setListening(false);
+    recognition.start();
+  };
 
   const deny = () => run(async () => {
     await invoke("deny_task");
@@ -148,7 +211,7 @@ export function App() {
             Permissões e aprovações <em>nesta tela</em>
           </span>
           <span className="nav-item nav-item-disabled" aria-disabled="true">
-            Memória e rotinas <em>Fase 5</em>
+            Memória e rotinas <em>nesta tela</em>
           </span>
         </nav>
         <p className="sidebar-foot">Seu dispositivo. Seu agente. Seu controle.</p>
@@ -201,6 +264,40 @@ export function App() {
         </section>
 
 
+
+        <section className="card" aria-label="Assistente">
+          <h2>Assistente</h2>
+          <p className="muted">
+            Converse por texto ou voz (botão de microfone). O chat não executa
+            ferramentas — para agir, peça uma tarefa abaixo e aprove a proposta.
+          </p>
+          <div className="chat-log" aria-live="polite">
+            {chatLog.map((entry, i) => (
+              <p key={i} className={entry.role === "user" ? "chat-user" : "chat-assistant"}>
+                <strong>{entry.role === "user" ? "Você" : "AGENTFLOW"}:</strong> {entry.text}
+              </p>
+            ))}
+            {chatLog.length === 0 && <p className="muted">Nenhuma conversa ainda nesta sessão.</p>}
+          </div>
+          <div className="form-grid">
+            <label>Mensagem
+              <input value={chatInput} onChange={(e) => setChatInput(e.target.value)}
+                onKeyDown={(e) => { if (e.key === "Enter") void sendChat(chatInput); }}
+                placeholder="Ex.: o que você consegue fazer hoje?" />
+            </label>
+            <label className="check">
+              <input type="checkbox" checked={speakReplies} onChange={(e) => setSpeakReplies(e.target.checked)} />
+              Ouvir as respostas em voz alta
+            </label>
+          </div>
+          <div className="actions">
+            <button className="btn btn-primary" disabled={busy || !chatInput.trim()} onClick={() => void sendChat(chatInput)}>Enviar</button>
+            <button className="btn" disabled={busy || listening} onClick={() => listen("chat")}>
+              {listening ? "🎙️ Ouvindo…" : "🎙️ Falar"}
+            </button>
+          </div>
+        </section>
+
         <section className="card" aria-label="Provedor de IA">
           <h2>Provedor de IA</h2>
           <p className="muted">
@@ -230,9 +327,14 @@ export function App() {
               Usar provedor simulado (sem chave, para testar o fluxo)
             </label>
           </div>
-          <button className="btn btn-primary" onClick={propose} disabled={busy || !folder.trim()}>
-            Pedir proposta ao agente
-          </button>
+          <div className="actions">
+            <button className="btn btn-primary" onClick={propose} disabled={busy || !folder.trim()}>
+              Pedir proposta ao agente
+            </button>
+            <button className="btn" disabled={busy || listening} onClick={() => listen("objective")}>
+              {listening ? "🎙️ Ouvindo…" : "🎙️ Ditar objetivo"}
+            </button>
+          </div>
           {notice && <p className="muted" role="status">{notice}</p>}
 
           {plan && (
@@ -326,6 +428,39 @@ export function App() {
               </ul>
             </>
           )}
+        </section>
+
+
+        <section className="card" aria-label="Rotinas e tarefas">
+          <h2>Rotinas</h2>
+          <p className="muted">Rotina reutiliza objetivo e pasta; executar gera proposta que ainda passa pela sua aprovação.</p>
+          <ul className="files">
+            {routines.map((routine) => (
+              <li key={routine.id}>
+                <span>{routine.name} · {routine.schedule} · {routine.objective}</span>
+                <span className="actions">
+                  <button className="btn" disabled={busy || !routine.enabled} onClick={() => run(async () => { setReport(null); setPlan(await invoke<PendingPlan>("run_routine", { id: routine.id, useSimulated: simulated })); })}>Executar</button>
+                  <button className="btn" disabled={busy} onClick={() => run(async () => { setRoutines(await invoke("delete_routine", { id: routine.id })); })}>Apagar</button>
+                </span>
+              </li>
+            ))}
+            {routines.length === 0 && <li className="muted">Nenhuma rotina cadastrada.</li>}
+          </ul>
+          <div className="form-grid">
+            <label>Nome da rotina (usa objetivo e pasta acima)<input value={routineName} onChange={(e) => setRoutineName(e.target.value)} placeholder="Ex.: Organizar Downloads" /></label>
+          </div>
+          <button className="btn" disabled={busy || !routineName.trim() || !folder.trim()} onClick={() => run(async () => {
+            setRoutines(await invoke("create_routine", { name: routineName, objective, folder, schedule: "manual" }));
+            setRoutineName("");
+          })}>Salvar rotina</button>
+
+          <h2 style={{ marginTop: 24 }}>Tarefas recentes</h2>
+          <ul className="audit">
+            {tasks.map((task) => (
+              <li key={task.id}>{task.state} · {task.objective}</li>
+            ))}
+            {tasks.length === 0 && <li>Nenhuma tarefa ainda.</li>}
+          </ul>
         </section>
 
         <section className="card" aria-label="Roadmap">

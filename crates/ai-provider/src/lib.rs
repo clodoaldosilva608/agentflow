@@ -297,10 +297,10 @@ impl AiProvider for MockProvider {
             });
         }
         Ok(ChatResponse {
-            text: Some(
-                "Provedor simulado: informe uma pasta para eu propor a listagem de arquivos."
-                    .to_owned(),
-            ),
+            text: Some(format!(
+                "Provedor simulado (sem IA real): recebi \"{}\" . Configure um provedor                  com a sua chave para conversar de verdade, ou peça uma tarefa com pasta/arquivo.",
+                objective.lines().next().unwrap_or_default()
+            )),
             tool_calls: Vec::new(),
         })
     }

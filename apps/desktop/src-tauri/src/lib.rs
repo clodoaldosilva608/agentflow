@@ -283,9 +283,136 @@ fn deny_task(state: State<'_, SharedState>) -> Result<(), String> {
     })
 }
 
+
+/// Conversa com o assistente (histórico + memória como contexto).
+#[tauri::command]
+fn chat(
+    state: State<'_, SharedState>,
+    message: String,
+    use_simulated: bool,
+) -> Result<String, String> {
+    with_core(&state, |core, planner| {
+        let provider = build_provider(core, use_simulated)?;
+        planner
+            .chat(core, provider.as_ref(), message.trim())
+            .map_err(|e| e.to_string())
+    })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RoutineView {
+    id: String,
+    name: String,
+    objective: String,
+    folder: String,
+    schedule: String,
+    enabled: bool,
+}
+
+fn routines_view(core: &AgentCore) -> Result<Vec<RoutineView>, String> {
+    Ok(core
+        .list_routines()
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|(id, name, objective, folder, schedule, enabled)| RoutineView {
+            id: id.to_string(),
+            name,
+            objective,
+            folder,
+            schedule,
+            enabled,
+        })
+        .collect())
+}
+
+#[tauri::command]
+fn list_routines(state: State<'_, SharedState>) -> Result<Vec<RoutineView>, String> {
+    with_core(&state, |core, _planner| routines_view(core))
+}
+
+#[tauri::command]
+fn create_routine(
+    state: State<'_, SharedState>,
+    name: String,
+    objective: String,
+    folder: String,
+    schedule: String,
+) -> Result<Vec<RoutineView>, String> {
+    with_core(&state, |core, _planner| {
+        core.create_routine(name.trim(), objective.trim(), folder.trim(), schedule.trim())
+            .map_err(|e| e.to_string())?;
+        routines_view(core)
+    })
+}
+
+#[tauri::command]
+fn delete_routine(state: State<'_, SharedState>, id: String) -> Result<Vec<RoutineView>, String> {
+    with_core(&state, |core, _planner| {
+        let uuid = id.parse().map_err(|_| "id inválido".to_owned())?;
+        core.delete_routine(uuid).map_err(|e| e.to_string())?;
+        routines_view(core)
+    })
+}
+
+/// Executa uma rotina: vira proposta de tarefa, ainda com aprovação humana.
+#[tauri::command]
+fn run_routine(
+    state: State<'_, SharedState>,
+    id: String,
+    use_simulated: bool,
+) -> Result<PendingPlan, String> {
+    with_core(&state, |core, planner| {
+        let routine = core
+            .list_routines()
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .find(|(routine_id, ..)| routine_id.to_string() == id)
+            .ok_or_else(|| "rotina não encontrada".to_owned())?;
+        if !routine.5 {
+            return Err("rotina desativada".to_owned());
+        }
+        let provider = build_provider(core, use_simulated)?;
+        let plan = planner
+            .propose(core, provider.as_ref(), &routine.2, &routine.3)
+            .map_err(|e| e.to_string())?;
+        let _ = core.mark_routine_run(routine.0);
+        Ok(plan)
+    })
+}
+
+/// Tarefas recentes para a tela.
+#[tauri::command]
+fn list_tasks(state: State<'_, SharedState>) -> Result<serde_json::Value, String> {
+    with_core(&state, |core, _planner| {
+        let tasks: Vec<serde_json::Value> = core
+            .list_tasks(20)
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .map(|(id, objective, state)| {
+                serde_json::json!({ "id": id.to_string(), "objective": objective, "state": state })
+            })
+            .collect();
+        Ok(serde_json::Value::Array(tasks))
+    })
+}
+
+/// Notificação do sistema operacional.
+#[tauri::command]
+fn notify(app: tauri::AppHandle, title: String, body: String) -> Result<(), String> {
+    use tauri_plugin_notification::NotificationExt;
+    app.notification()
+        .builder()
+        .title(title)
+        .body(body)
+        .show()
+        .map_err(|e| e.to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             // Banco local no diretório de dados do aplicativo. Se a abertura
             // falhar, o app abre mesmo assim e a tela mostra o núcleo como
@@ -312,7 +439,14 @@ pub fn run() {
             list_memory,
             add_memory,
             delete_memory,
-            recent_activity
+            recent_activity,
+            chat,
+            list_routines,
+            create_routine,
+            delete_routine,
+            run_routine,
+            list_tasks,
+            notify
         ])
         .run(tauri::generate_context!())
         .expect("erro ao executar o AGENTFLOW Desktop");

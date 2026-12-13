@@ -104,3 +104,7 @@ h2 { font-size: 18px; margin: 0 0 var(--af-space-md); }
   font-size: 13px; background: var(--af-surface-muted); border-radius: var(--af-radius);
   padding: var(--af-space-md); max-height: 320px; overflow: auto;
 }
+.chat-log { display: flex; flex-direction: column; gap: 8px; margin-bottom: var(--af-space-md); }
+.chat-user, .chat-assistant { margin: 0; line-height: 1.5; }
+.chat-assistant { color: var(--af-text); }
+.chat-user { color: var(--af-text-muted); }
