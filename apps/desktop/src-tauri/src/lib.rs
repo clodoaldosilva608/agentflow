@@ -727,7 +727,7 @@ fn export_sync(state: State<'_, SharedState>) -> Result<String, String> {
             .list_memory()
             .map_err(|e| e.to_string())?
             .into_iter()
-            .map(|(id, text)| serde_json::json!({ "id": id.to_string(), "text": text }))
+            .map(|(id, kind, text)| serde_json::json!({ "id": id.to_string(), "kind": kind, "text": text }))
             .collect();
         let routines: Vec<serde_json::Value> = core
             .list_routines()
