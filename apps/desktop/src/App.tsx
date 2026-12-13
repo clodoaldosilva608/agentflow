@@ -1,5 +1,15 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
+
+/**
+ * AGENTFLOW — interface no padrão visual aprovado no Google Stitch
+ * (Apple-clean claro; modo voz escuro com globo em gel).
+ *
+ * Honestidade de produto: nenhum dado fictício do conceito aparece aqui.
+ * Tudo que a tela mostra vem dos comandos do núcleo local; onde não há
+ * dado real, aparece estado vazio explícito. A IA propõe, você aprova,
+ * o sistema executa dentro do escopo, verifica e audita.
+ */
 
 interface FoundationStatus {
   appVersion: string;
@@ -9,6 +19,7 @@ interface FoundationStatus {
 }
 
 interface ProviderConfigView { baseUrl: string; model: string; hasKey: boolean }
+interface HomeConfigView { baseUrl: string; hasToken: boolean; version: string | null }
 interface PendingPlan {
   taskId: string; approvalId: string; objective: string;
   assistantText: string | null; toolId: string; resource: string;
@@ -20,6 +31,12 @@ interface ExecutionReport {
   result: { path?: string; entries?: FileEntry[]; truncated?: boolean; verifiedCount?: number; content?: string; summary?: string; bytesWritten?: number; backup?: string | null };
   audit: { id: string; actor: string; action: string; decision: string; outcome: string }[];
 }
+interface Device { entityId: string; name: string; domain: string; state: string; available: boolean }
+interface GatewayView {
+  devices: { id: string; name: string; scopes: string[]; revoked: boolean }[];
+  emergencyLock: boolean; brokerUrl: string;
+}
+interface AdapterStatus { name: string; available: boolean; note: string }
 
 type LoadState =
   | { kind: "loading" }
@@ -27,26 +44,22 @@ type LoadState =
   | { kind: "browser" }
   | { kind: "error"; message: string };
 
+type Screen =
+  | "dashboard" | "chat" | "voice" | "home" | "approvals"
+  | "agents" | "memory" | "gateway" | "settings" | "more";
+
 const ROADMAP = [
   { phase: "Fase 0", label: "Auditoria e planejamento", state: "concluída" },
   { phase: "Fase 1", label: "Fundação: monorepo, contratos, SQLite, UI base", state: "concluída" },
-  { phase: "Fase 2", label: "Provedor de IA, planner e primeira ferramenta real", state: "concluída" },
+  { phase: "Fase 2", label: "Provedor de IA, planner e ferramentas reais com aprovação", state: "concluída" },
+  { phase: "Fases 3–4", label: "Ferramentas locais e segurança (cofre, auditoria, Kill Switch)", state: "concluída" },
   { phase: "Fase 5", label: "Assistente: chat, voz por botão, rotinas e notificações", state: "concluída" },
   { phase: "Fase 6", label: "Casa inteligente local com Home Assistant", state: "concluída" },
-  { phase: "Fase 7", label: "Controle remoto seguro com gateway", state: "concluída" },
-  { phase: "Fases 8–10", label: "Interoperabilidade, mobile, plugins e sync", state: "em andamento" },
-  { phase: "Fase 5", label: "Assistente por voz e texto", state: "planejada" },
-  { phase: "Fase 6–7", label: "Casa inteligente e controle remoto seguro", state: "planejada" },
-  { phase: "Fase 8", label: "Interoperabilidade MCP, AG-UI, Muse, OpenBot e Dots", state: "planejada" },
+  { phase: "Fase 7", label: "Controle remoto seguro com gateway assinado", state: "concluída" },
+  { phase: "Fases 8–10", label: "Interoperabilidade, mobile, plugins e sync seletiva", state: "concluída" },
+  { phase: "Fases 11–12", label: "Homologação e release (assinatura pendente de certificados)", state: "concluída" },
 ] as const;
 
-/**
- * Tela inicial da fundação (Fase 1).
- *
- * Honestidade de produto: esta tela mostra o estado real do núcleo local e
- * o roadmap. Nenhum botão aqui finge executar tarefa, controlar dispositivo
- * ou conversar com IA — isso entra nas fases seguintes, com teste.
- */
 type SpeechRecognitionLike = {
   lang: string; interimResults: boolean; continuous: boolean;
   onresult: ((event: { results: { [i: number]: { [j: number]: { transcript: string } } } }) => void) | null;
@@ -68,7 +81,54 @@ function speak(text: string) {
   window.speechSynthesis.speak(utterance);
 }
 
+function greeting(): string {
+  const hour = new Date().getHours();
+  if (hour < 6) return "Boa madrugada";
+  if (hour < 12) return "Bom dia";
+  if (hour < 18) return "Boa tarde";
+  return "Boa noite";
+}
+
+/* Ícones SVG inline simples (traço, estilo SF Symbols). */
+function Icon({ d, size = 22 }: { d: string; size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true"
+      stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <path d={d} />
+    </svg>
+  );
+}
+const ICONS = {
+  dashboard: "M4 4h7v7H4zM13 4h7v4h-7zM13 10h7v10h-7zM4 13h7v7H4z",
+  chat: "M21 12a8 8 0 0 1-8 8H4l2-3a8 8 0 1 1 15-5z",
+  voice: "M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4",
+  home: "M3 11l9-8 9 8M5 10v10h14V10M10 20v-6h4v6",
+  shield: "M12 3l7 3v6c0 4-3 7-7 9-4-2-7-5-7-9V6zM9 12l2 2 4-4",
+  agents: "M8 12a4 4 0 1 0 8 0 4 4 0 0 0-8 0zM12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2",
+  memory: "M12 3a7 7 0 0 1 7 7c0 2-1 3-2 4v4a2 2 0 0 1-2 2h-6a2 2 0 0 1-2-2v-4C6 13 5 12 5 10a7 7 0 0 1 7-7z",
+  devices: "M4 5h16v11H4zM2 20h20",
+  settings: "M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9L17 7M7 17l-2.1 2.1",
+  more: "M5 12h.01M12 12h.01M19 12h.01",
+  mic: "M12 3a3 3 0 0 1 3 3v5a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3zM5 11a7 7 0 0 0 14 0M12 18v3",
+  send: "M12 19V5M5 12l7-7 7 7",
+  plus: "M12 5v14M5 12h14",
+  bulb: "M9 18h6M10 21h4M12 3a6 6 0 0 1 3.5 10.9c-.7.5-1 1.3-1 2.1h-5c0-.8-.3-1.6-1-2.1A6 6 0 0 1 12 3z",
+  scene: "M12 3v2M5.6 5.6l1.4 1.4M18.4 5.6L17 7M3 18h18M6 18a6 6 0 0 1 12 0",
+  fan: "M12 12h.01M12 12c-1-3 0-7 3-8 2 2 0 6-3 8zM12 12c3-1 7 0 8 3-2 2-6 0-8-3zM12 12c1 3 0 7-3 8-2-2 0-6 3-8zM12 12c-3 1-7 0-8-3 2-2 6 0 8 3z",
+  plug: "M9 3v6M15 3v6M6 9h12v3a6 6 0 0 1-12 0zM12 18v3",
+} as const;
+
+function deviceIcon(domain: string): string {
+  if (domain === "scene") return ICONS.scene;
+  if (domain === "fan") return ICONS.fan;
+  if (domain === "switch" || domain === "input_boolean") return ICONS.plug;
+  return ICONS.bulb;
+}
+
 export function App() {
+  const [screen, setScreen] = useState<Screen>(
+    () => (typeof window !== "undefined" && window.innerWidth < 860 ? "chat" : "dashboard"),
+  );
   const [load, setLoad] = useState<LoadState>({ kind: "loading" });
   const [provider, setProvider] = useState<ProviderConfigView | null>(null);
   const [baseUrl, setBaseUrl] = useState("https://api.openai.com/v1");
@@ -77,6 +137,7 @@ export function App() {
   const [objective, setObjective] = useState("Liste os arquivos desta pasta e resuma o que há nela");
   const [folder, setFolder] = useState("");
   const [simulated, setSimulated] = useState(true);
+  const [showTask, setShowTask] = useState(false);
   const [plan, setPlan] = useState<PendingPlan | null>(null);
   const [report, setReport] = useState<ExecutionReport | null>(null);
   const [busy, setBusy] = useState(false);
@@ -94,12 +155,15 @@ export function App() {
   const [homeUrl, setHomeUrl] = useState("http://homeassistant.local:8123");
   const [homeToken, setHomeToken] = useState("");
   const [homeVersion, setHomeVersion] = useState<string | null>(null);
-  const [devices, setDevices] = useState<{ entityId: string; name: string; domain: string; state: string; available: boolean }[]>([]);
-  const [gateway, setGateway] = useState<{ devices: { id: string; name: string; scopes: string[]; revoked: boolean }[]; emergencyLock: boolean; brokerUrl: string } | null>(null);
+  const [homeHasToken, setHomeHasToken] = useState(false);
+  const [showHomeConfig, setShowHomeConfig] = useState(false);
+  const [devices, setDevices] = useState<Device[]>([]);
+  const [gateway, setGateway] = useState<GatewayView | null>(null);
   const [pairName, setPairName] = useState("");
   const [pairKey, setPairKey] = useState("");
   const [pairControl, setPairControl] = useState(true);
   const [brokerUrl, setBrokerUrl] = useState("");
+  const [adapters, setAdapters] = useState<AdapterStatus[]>([]);
   const [activity, setActivity] = useState<{ messages: [string, string][]; audit: { id: string; actor: string; action: string; decision: string; outcome: string }[] } | null>(null);
 
   const refreshPanels = async () => {
@@ -109,6 +173,18 @@ export function App() {
       setActivity(data); setKillSwitch(data.killSwitch);
       setRoutines(await invoke("list_routines"));
       setTasks(await invoke("list_tasks"));
+    } catch { /* modo navegador */ }
+    try {
+      const home = await invoke<HomeConfigView>("get_home_config");
+      setHomeUrl(home.baseUrl); setHomeVersion(home.version); setHomeHasToken(home.hasToken);
+      if (home.version) setDevices(await invoke("list_home_devices"));
+    } catch { /* Home Assistant ainda não configurado */ }
+    try {
+      const view = await invoke<GatewayView>("get_gateway");
+      setGateway(view); setBrokerUrl(view.brokerUrl);
+    } catch { /* modo navegador */ }
+    try {
+      setAdapters(await invoke<AdapterStatus[]>("adapter_statuses"));
     } catch { /* modo navegador */ }
   };
 
@@ -142,6 +218,18 @@ export function App() {
     void refreshPanels();
   });
 
+  const deny = () => run(async () => {
+    await invoke("deny_task");
+    setPlan(null); setNotice("Proposta negada. Nada foi executado.");
+    void refreshPanels();
+  });
+
+  const cancel = () => run(async () => {
+    await invoke("cancel_task");
+    setPlan(null); setNotice("Tarefa cancelada. Nada foi executado.");
+    void refreshPanels();
+  });
+
   const sendChat = (text: string) => run(async () => {
     const message = text.trim();
     if (!message) return;
@@ -172,11 +260,6 @@ export function App() {
     recognition.start();
   };
 
-  const deny = () => run(async () => {
-    await invoke("deny_task");
-    setPlan(null); setNotice("Proposta negada. Nada foi executado.");
-  });
-
   useEffect(() => {
     let cancelled = false;
     invoke<FoundationStatus>("foundation_status")
@@ -191,7 +274,6 @@ export function App() {
       })
       .catch((error: unknown) => {
         if (cancelled) return;
-        // Fora do Tauri (navegador de desenvolvimento) o comando não existe.
         const message = error instanceof Error ? error.message : String(error);
         if (message.includes("invoke") || message.includes("__TAURI__")) {
           setLoad({ kind: "browser" });
@@ -199,137 +281,101 @@ export function App() {
           setLoad({ kind: "error", message });
         }
       });
-    return () => {
-      cancelled = true;
-    };
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  return (
-    <div className="shell">
-      <aside className="sidebar" aria-label="Navegação principal">
-        <div className="brand">
-          <span className="brand-mark" aria-hidden="true" />
-          <strong>AGENTFLOW</strong>
-        </div>
-        <nav>
-          <span className="nav-item nav-item-active">Central de comando</span>
-          <span className="nav-item nav-item-disabled" aria-disabled="true">
-            Casa inteligente <em>nesta tela</em>
-          </span>
-          <span className="nav-item nav-item-disabled" aria-disabled="true">
-            Agentes conectados <em>Fase 8</em>
-          </span>
-          <span className="nav-item nav-item-disabled" aria-disabled="true">
-            Permissões e aprovações <em>nesta tela</em>
-          </span>
-          <span className="nav-item nav-item-disabled" aria-disabled="true">
-            Memória e rotinas <em>nesta tela</em>
-          </span>
-        </nav>
-        <p className="sidebar-foot">Seu dispositivo. Seu agente. Seu controle.</p>
-      </aside>
+  const coreReady = load.kind === "ready" && load.status.coreReady;
+  const scenes = devices.filter((d) => d.domain === "scene");
+  const accessories = devices.filter((d) => d.domain !== "scene");
+  const lastAssistant = [...chatLog].reverse().find((e) => e.role === "assistant");
+  const lastUser = [...chatLog].reverse().find((e) => e.role === "user");
 
-      <main className="content">
-        <header>
-          <h1>Central de comando</h1>
-          <p className="subtitle">
-            Primeira fatia vertical: o modelo propõe, você aprova, o sistema executa
-            dentro do escopo concedido, verifica o resultado e audita.
-          </p>
-        </header>
+  const approvalCard = plan && (
+    <div className="approval" role="alertdialog" aria-label="Aprovação necessária">
+      <div className="approval-head">
+        <span className="approval-title">Aprovação necessária</span>
+        <span className="chip chip-wait">Aguardando aprovação</span>
+      </div>
+      {plan.assistantText && <p className="approval-text">{plan.assistantText}</p>}
+      <div className="approval-tool">
+        <span className="mono">{plan.toolId}</span>
+        <span className="muted">{plan.resource}</span>
+      </div>
+      <p><strong>Consequência:</strong> {plan.consequence}</p>
+      <p className="muted small">Objetivo: {plan.objective} · Decisão da política: {plan.decision}</p>
+      <div className="actions actions-end">
+        <button className="btn btn-ghost" onClick={deny} disabled={busy}>Rejeitar</button>
+        <button className="btn btn-ghost" onClick={cancel} disabled={busy}>Cancelar</button>
+        <button className="btn btn-primary" onClick={approve} disabled={busy}>Aprovar</button>
+      </div>
+    </div>
+  );
 
-        <section className="card" aria-label="Estado do núcleo local">
-          <h2>Núcleo local</h2>
-          {load.kind === "loading" && <p className="muted">Consultando o núcleo…</p>}
-          {load.kind === "browser" && (
-            <p className="muted">
-              Interface em modo navegador de desenvolvimento. Execute pelo
-              aplicativo desktop (Tauri) para consultar o núcleo Rust e o
-              banco SQLite local.
-            </p>
-          )}
-          {load.kind === "error" && (
-            <p className="error" role="alert">
-              Falha ao consultar o núcleo: {load.message}
-            </p>
-          )}
-          {load.kind === "ready" && (
-            <dl className="status-grid">
-              <div>
-                <dt>Versão</dt>
-                <dd>{load.status.appVersion}</dd>
-              </div>
-              <div>
-                <dt>Fase</dt>
-                <dd>{load.status.phase}</dd>
-              </div>
-              <div>
-                <dt>Banco local (schema)</dt>
-                <dd>v{load.status.schemaVersion}</dd>
-              </div>
-              <div>
-                <dt>Agent Core</dt>
-                <dd>{load.status.coreReady ? "pronto" : "indisponível"}</dd>
-              </div>
-            </dl>
-          )}
-        </section>
-
-
-
-        <section className="card" aria-label="Assistente">
-          <h2>Assistente</h2>
-          <p className="muted">
-            Converse por texto ou voz (botão de microfone). O chat não executa
-            ferramentas — para agir, peça uma tarefa abaixo e aprove a proposta.
-          </p>
-          <div className="chat-log" aria-live="polite">
-            {chatLog.map((entry, i) => (
-              <p key={i} className={entry.role === "user" ? "chat-user" : "chat-assistant"}>
-                <strong>{entry.role === "user" ? "Você" : "AGENTFLOW"}:</strong> {entry.text}
-              </p>
+  const reportCard = report && (
+    <div className="result" aria-label="Resultado verificado">
+      <div className="approval-head">
+        <span className="approval-title">Resultado verificado</span>
+        <span className="chip chip-done">concluída</span>
+      </div>
+      <p className="muted">
+        {report.result.verifiedCount != null
+          ? `${report.result.verifiedCount} itens em ${report.result.path}`
+          : report.result.bytesWritten != null
+            ? `${report.result.bytesWritten} bytes escritos em ${report.result.path}${report.result.backup ? ` (backup: ${report.result.backup})` : ""}`
+            : report.result.path}
+        {report.result.truncated ? " (lista truncada)" : ""} — verificado após a execução.
+      </p>
+      {(report.result.entries ?? []).length > 0 && (
+        <ul className="files">
+          {(report.result.entries ?? []).map((entry) => (
+            <li key={entry.name}>
+              <span>{entry.isDir ? "📁" : "📄"} {entry.name}</span>
+              <span className="muted">{entry.sizeBytes != null ? `${entry.sizeBytes} bytes` : "pasta"}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {typeof report.result.summary === "string" && <p>{report.result.summary}</p>}
+      {typeof report.result.content === "string" && (
+        <pre className="file-content">{report.result.content.slice(0, 4000)}</pre>
+      )}
+      {report.audit.length > 0 && (
+        <>
+          <h3>Auditoria</h3>
+          <ul className="audit">
+            {[...report.audit].reverse().map((event) => (
+              <li key={event.id}>{event.actor} · {event.action} · {event.decision} · {event.outcome}</li>
             ))}
-            {chatLog.length === 0 && <p className="muted">Nenhuma conversa ainda nesta sessão.</p>}
-          </div>
-          <div className="form-grid">
-            <label>Mensagem
-              <input value={chatInput} onChange={(e) => setChatInput(e.target.value)}
-                onKeyDown={(e) => { if (e.key === "Enter") void sendChat(chatInput); }}
-                placeholder="Ex.: o que você consegue fazer hoje?" />
-            </label>
-            <label className="check">
-              <input type="checkbox" checked={speakReplies} onChange={(e) => setSpeakReplies(e.target.checked)} />
-              Ouvir as respostas em voz alta
-            </label>
-          </div>
-          <div className="actions">
-            <button className="btn btn-primary" disabled={busy || !chatInput.trim()} onClick={() => void sendChat(chatInput)}>Enviar</button>
-            <button className="btn" disabled={busy || listening} onClick={() => listen("chat")}>
-              {listening ? "🎙️ Ouvindo…" : "🎙️ Falar"}
-            </button>
-          </div>
-        </section>
+          </ul>
+        </>
+      )}
+    </div>
+  );
 
-        <section className="card" aria-label="Provedor de IA">
-          <h2>Provedor de IA</h2>
-          <p className="muted">
-            Qualquer API compatível com OpenAI (OpenAI, OpenRouter, Ollama local…).
-            A chave é sua e fica no cofre do sistema operacional — nunca no banco.
-            {provider?.hasKey ? " Chave já guardada no cofre." : " Nenhuma chave guardada ainda."}
-          </p>
-          <div className="form-grid">
-            <label>URL base<input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} /></label>
-            <label>Modelo<input value={model} onChange={(e) => setModel(e.target.value)} /></label>
-            <label>Chave de API<input type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder={provider?.hasKey ? "•••••••• (guardada)" : "cole a sua chave"} autoComplete="off" /></label>
-          </div>
-          <button className="btn" onClick={saveProvider} disabled={busy}>Salvar provedor</button>
-        </section>
+  const browserNotice = load.kind === "browser" && (
+    <p className="banner" role="status">
+      Interface em modo navegador de desenvolvimento — sem núcleo local.
+      Abra pelo aplicativo AGENTFLOW para usar chat, casa e aprovações de verdade.
+    </p>
+  );
+  const errorNotice = load.kind === "error" && (
+    <p className="banner banner-error" role="alert">Falha ao consultar o núcleo: {load.message}</p>
+  );
+  const noticeBar = notice && <p className="banner" role="status">{notice}</p>;
 
-        <section className="card" aria-label="Nova tarefa">
-          <h2>Nova tarefa</h2>
+  const taskPanel = (
+    <section className="card" aria-label="Nova tarefa">
+      <button className="disclosure" aria-expanded={showTask} onClick={() => setShowTask(!showTask)}>
+        <span><Icon d={ICONS.plus} size={18} /> Nova tarefa com ferramenta</span>
+        <span className="muted small">{showTask ? "ocultar" : "objetivo, pasta e aprovação"}</span>
+      </button>
+      {showTask && (
+        <>
           <p className="muted">
             O modelo propõe, você aprova, o sistema executa e verifica.
-            Primeira ferramenta real: listar arquivos de uma pasta (somente leitura).
+            Ferramentas reais: listar/ler/escrever arquivos na pasta autorizada
+            e informações do sistema — sempre dentro do escopo concedido.
           </p>
           <div className="form-grid">
             <label>Objetivo<input value={objective} onChange={(e) => setObjective(e.target.value)} /></label>
@@ -344,299 +390,739 @@ export function App() {
               Pedir proposta ao agente
             </button>
             <button className="btn" disabled={busy || listening} onClick={() => listen("objective")}>
-              {listening ? "🎙️ Ouvindo…" : "🎙️ Ditar objetivo"}
+              <Icon d={ICONS.mic} size={18} /> {listening ? "Ouvindo…" : "Ditar objetivo"}
             </button>
           </div>
-          {notice && <p className="muted" role="status">{notice}</p>}
+        </>
+      )}
+    </section>
+  );
 
-          {plan && (
-            <div className="approval" role="alertdialog" aria-label="Aprovação necessária">
-              <h3>Aprovação necessária</h3>
-              {plan.assistantText && <p>{plan.assistantText}</p>}
-              <p><strong>Ferramenta:</strong> {plan.toolId} · <strong>Recurso:</strong> {plan.resource}</p>
-              <p><strong>Consequência:</strong> {plan.consequence}</p>
-              <p className="muted">Decisão da política: {plan.decision}</p>
-              <div className="actions">
-                <button className="btn btn-primary" onClick={approve} disabled={busy}>Aprovar e executar</button>
-                <button className="btn" onClick={deny} disabled={busy}>Negar</button>
-                <button className="btn" disabled={busy} onClick={() => run(async () => { await invoke("cancel_task"); setPlan(null); setNotice("Tarefa cancelada. Nada foi executado."); })}>Cancelar tarefa</button>
-              </div>
-            </div>
-          )}
-
-          {report && (
-            <div className="result">
-              <h3>Resultado verificado</h3>
-              <p className="muted">
-                {report.result.verifiedCount != null
-                  ? `${report.result.verifiedCount} itens em ${report.result.path}`
-                  : report.result.bytesWritten != null
-                    ? `${report.result.bytesWritten} bytes escritos em ${report.result.path}${report.result.backup ? ` (backup: ${report.result.backup})` : ""}`
-                    : report.result.path}
-                {report.result.truncated ? " (lista truncada)" : ""} — contagem reverificada após a execução.
-              </p>
-              <ul className="files">
-                {(report.result.entries ?? []).map((entry) => (
-                  <li key={entry.name}>
-                    <span>{entry.isDir ? "📁" : "📄"} {entry.name}</span>
-                    <span className="muted">{entry.sizeBytes != null ? `${entry.sizeBytes} bytes` : "pasta"}</span>
-                  </li>
-                ))}
-              </ul>
-              {"summary" in report.result && typeof (report.result as { summary?: unknown }).summary === "string" && (
-                <p>{(report.result as { summary: string }).summary}</p>
-              )}
-              {"content" in report.result && (
-                <pre className="file-content">{String((report.result as { content: string }).content).slice(0, 4000)}</pre>
-              )}
-              <h3>Auditoria</h3>
-              <ul className="audit">
-                {[...report.audit].reverse().map((event) => (
-                  <li key={event.id}>{event.actor} · {event.action} · {event.decision} · {event.outcome}</li>
-                ))}
-              </ul>
-            </div>
-          )}
-        </section>
-
-
-
-        <section className="card" aria-label="Casa inteligente">
-          <h2>Casa inteligente</h2>
-          <p className="muted">
-            Integração local com o Home Assistant. O token de longa duração fica
-            no cofre do sistema. Ligar/desligar passa pela sua aprovação e o
-            estado real é confirmado depois do comando — nunca presumido.
-            Fechaduras e alarmes não são controlados nesta fase.
-            {homeVersion ? ` Conectado (Home Assistant ${homeVersion}).` : " Ainda não conectado."}
+  const dashboard = (
+    <>
+      <header className="page-head">
+        <div>
+          <h1>{greeting()}</h1>
+          <p className="subtitle">
+            {load.kind === "ready"
+              ? `Núcleo local ${coreReady ? "pronto" : "indisponível"} · versão ${load.status.appVersion} · banco v${load.status.schemaVersion}.`
+              : "Seu dispositivo. Seu agente. Seu controle."}
+            {plan ? " 1 aprovação aguardando sua revisão." : " Nenhuma aprovação pendente."}
           </p>
-          <div className="form-grid">
-            <label>URL do Home Assistant<input value={homeUrl} onChange={(e) => setHomeUrl(e.target.value)} /></label>
-            <label>Token de longa duração<input type="password" value={homeToken} onChange={(e) => setHomeToken(e.target.value)} placeholder="cole o token (fica no cofre)" autoComplete="off" /></label>
+        </div>
+        <button className="btn btn-primary" onClick={() => { setScreen("chat"); setShowTask(true); }}>
+          Nova solicitação
+        </button>
+      </header>
+      {browserNotice}{errorNotice}{noticeBar}
+      <section className="summary-grid" aria-label="Resumo">
+        <button className="summary-card" onClick={() => setScreen("approvals")}>
+          <span className="summary-label">Aprovações <Icon d={ICONS.shield} size={16} /></span>
+          <strong className={plan ? "warn-text" : undefined}>{plan ? "1 ação" : "nenhuma"}</strong>
+          <span className="muted small">{plan ? "Revisar" : "tudo em dia"}</span>
+        </button>
+        <button className="summary-card" onClick={() => setScreen("home")}>
+          <span className="summary-label">Dispositivos <Icon d={ICONS.home} size={16} /></span>
+          <strong>{devices.length > 0 ? `${devices.length} listados` : "—"}</strong>
+          <span className="muted small">{homeVersion ? `Home Assistant ${homeVersion}` : "Home Assistant não conectado"}</span>
+        </button>
+        <button className="summary-card" onClick={() => setScreen("memory")}>
+          <span className="summary-label">Rotinas <Icon d={ICONS.memory} size={16} /></span>
+          <strong>{routines.length}</strong>
+          <span className="muted small">{routines.length === 1 ? "rotina cadastrada" : "rotinas cadastradas"}</span>
+        </button>
+        <button className="summary-card" onClick={() => setScreen("settings")}>
+          <span className="summary-label">Motor de IA <Icon d={ICONS.agents} size={16} /></span>
+          <strong>{simulated ? "Simulado" : model}</strong>
+          <span className="muted small">{provider?.hasKey ? "chave no cofre do sistema" : "sem chave guardada"}</span>
+        </button>
+      </section>
+      {approvalCard}
+      {reportCard}
+      <section className="card" aria-label="Atividade recente">
+        <div className="card-head">
+          <h2>Atividade recente</h2>
+          <button className="link" onClick={() => setScreen("approvals")}>Ver histórico completo</button>
+        </div>
+        {tasks.length === 0 && (activity?.audit.length ?? 0) === 0 && (
+          <p className="muted">Nenhuma tarefa ainda. Peça uma tarefa no Chat e aprove a proposta para ver a atividade aqui.</p>
+        )}
+        <ul className="rows">
+          {tasks.slice(0, 5).map((task) => (
+            <li key={task.id}>
+              <span className="row-main">{task.objective}</span>
+              <span className={`chip ${task.state === "verified" ? "chip-done" : "chip-soft"}`}>{task.state}</span>
+            </li>
+          ))}
+        </ul>
+        {(activity?.audit.length ?? 0) > 0 && (
+          <ul className="audit">
+            {activity!.audit.slice(0, 5).map((event) => (
+              <li key={event.id}>{event.actor} · {event.action} · {event.decision} · {event.outcome}</li>
+            ))}
+          </ul>
+        )}
+      </section>
+      {routines.length > 0 && (
+        <section className="card" aria-label="Próximas rotinas">
+          <h2>Rotinas</h2>
+          <ul className="rows">
+            {routines.slice(0, 4).map((routine) => (
+              <li key={routine.id}>
+                <span className="row-main">{routine.name}<span className="muted small"> · {routine.schedule}</span></span>
+                <button className="btn btn-small" disabled={busy || !routine.enabled}
+                  onClick={() => run(async () => { setReport(null); setPlan(await invoke<PendingPlan>("run_routine", { id: routine.id, useSimulated: simulated })); setScreen("approvals"); })}>
+                  Executar
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+    </>
+  );
+
+  const chat = (
+    <div className="chat-screen">
+      <header className="chat-head">
+        <span className="brand-mark" aria-hidden="true" />
+        <div>
+          <strong>AGENTFLOW</strong>
+          <span className="core-state">
+            <span className={`dot ${coreReady ? "dot-on" : "dot-off"}`} />
+            {load.kind === "ready" ? (coreReady ? "núcleo local pronto" : "núcleo indisponível")
+              : load.kind === "browser" ? "modo navegador" : "consultando núcleo…"}
+          </span>
+        </div>
+        <button className="icon-btn" aria-label="Modo voz" onClick={() => setScreen("voice")}>
+          <Icon d={ICONS.voice} />
+        </button>
+      </header>
+      {browserNotice}{errorNotice}{noticeBar}
+      <div className="chat-log" aria-live="polite">
+        {chatLog.length === 0 && !plan && !report && (
+          <div className="chat-empty">
+            <h1>Como posso ajudar?</h1>
+            <p className="muted">
+              Converse por texto ou voz. O chat não executa ferramentas —
+              para agir, abra “Nova tarefa” e aprove a proposta.
+            </p>
           </div>
-          <div className="actions">
-            <button className="btn" disabled={busy} onClick={() => run(async () => {
-              const saved = await invoke<{ baseUrl: string; hasToken: boolean; version: string | null }>("save_home_config", { baseUrl: homeUrl, token: homeToken || null });
-              setHomeToken(""); setHomeVersion(saved.version);
-              setNotice(saved.version ? `Home Assistant conectado (versão ${saved.version}).` : "Configuração salva, mas o Home Assistant não respondeu. Confira URL, rede local e token.");
-            })}>Salvar e testar conexão</button>
-            <button className="btn" disabled={busy} onClick={() => run(async () => {
-              setDevices(await invoke("list_home_devices"));
-            })}>Listar dispositivos</button>
+        )}
+        {chatLog.map((entry, i) => entry.role === "user" ? (
+          <p key={i} className="bubble bubble-user">{entry.text}</p>
+        ) : (
+          <div key={i} className="bubble-row">
+            <span className="avatar" aria-hidden="true">∧</span>
+            <div>
+              <span className="bubble-name">AGENTFLOW</span>
+              <p className="bubble bubble-assistant">{entry.text}</p>
+            </div>
           </div>
-          <ul className="files">
-            {devices.map((device) => (
-              <li key={device.entityId}>
-                <span>{device.domain === "scene" ? "🎬" : device.state === "on" ? "💡" : "⚪"} {device.name}
-                  <span className="muted"> · {device.entityId} · {device.available ? device.state : "indisponível"}</span>
-                </span>
-                {device.domain === "scene" ? (
-                  <button className="btn" disabled={busy || !device.available} onClick={() => run(async () => {
-                    setReport(null);
-                    setPlan(await invoke<PendingPlan>("propose_home_scene", { entityId: device.entityId }));
-                  })}>Ativar</button>
-                ) : (
-                  <span className="actions">
-                    <button className="btn" disabled={busy || !device.available || device.state === "on"} onClick={() => run(async () => {
+        ))}
+        {approvalCard}
+        {reportCard}
+      </div>
+      {taskPanel}
+      <div className="composer">
+        <button className="icon-btn" aria-label="Nova tarefa" onClick={() => setShowTask(!showTask)}>
+          <Icon d={ICONS.plus} />
+        </button>
+        <input value={chatInput} onChange={(e) => setChatInput(e.target.value)}
+          onKeyDown={(e) => { if (e.key === "Enter") void sendChat(chatInput); }}
+          placeholder="Perguntar ao AGENTFLOW…" aria-label="Mensagem para o AGENTFLOW" />
+        {chatInput.trim() ? (
+          <button className="send-btn" aria-label="Enviar" disabled={busy} onClick={() => void sendChat(chatInput)}>
+            <Icon d={ICONS.send} size={20} />
+          </button>
+        ) : (
+          <button className={`send-btn ${listening ? "send-btn-live" : ""}`} aria-label="Falar"
+            disabled={busy || listening} onClick={() => listen("chat")}>
+            <Icon d={ICONS.voice} size={20} />
+          </button>
+        )}
+      </div>
+      <label className="check check-center">
+        <input type="checkbox" checked={speakReplies} onChange={(e) => setSpeakReplies(e.target.checked)} />
+        Ouvir as respostas em voz alta
+      </label>
+    </div>
+  );
+
+  const voice = (
+    <div className="voice-screen">
+      <header className="voice-head">
+        <span className="voice-pill">
+          <span className={`dot ${coreReady ? "dot-on" : "dot-off"}`} />
+          {load.kind === "ready" ? `AGENTFLOW ${load.status.appVersion}` : "AGENTFLOW"}
+        </span>
+        <button className="voice-close" aria-label="Fechar modo voz" onClick={() => setScreen("chat")}>✕</button>
+      </header>
+      <div className={`orb-wrap ${listening ? "orb-live" : ""}`} aria-hidden="true">
+        <div className="orb" />
+      </div>
+      <div className="voice-bars" aria-hidden="true">
+        {[0, 1, 2, 3, 4, 5, 6].map((i) => (
+          <span key={i} className={listening ? "bar bar-live" : "bar"} style={{ animationDelay: `${i * 0.12}s` }} />
+        ))}
+      </div>
+      <p className="voice-transcript" aria-live="polite">
+        {listening ? "Ouvindo… fale agora."
+          : lastUser ? `“${lastUser.text}”`
+          : "Toque no microfone e fale com o AGENTFLOW."}
+      </p>
+      {lastAssistant && !listening && <p className="voice-reply">{lastAssistant.text}</p>}
+      {plan && <p className="voice-pill">Proposta aguardando sua aprovação</p>}
+      {noticeBar}
+      <div className="voice-actions">
+        <button className={`voice-mic ${listening ? "voice-mic-live" : ""}`}
+          disabled={busy || listening} onClick={() => listen("chat")}
+          aria-label="Falar com o AGENTFLOW">
+          <Icon d={ICONS.mic} size={26} />
+        </button>
+        <label className="check check-dark">
+          <input type="checkbox" checked={speakReplies} onChange={(e) => setSpeakReplies(e.target.checked)} />
+          Ouvir respostas
+        </label>
+        {lastAssistant && (
+          <button className="btn btn-dark" onClick={() => speak(lastAssistant.text)}>Ouvir de novo</button>
+        )}
+      </div>
+      <p className="voice-note">
+        Voz por botão: reconhecimento e síntese do aparelho. Ações que mudam
+        estado sempre pedem sua aprovação na tela — voz sozinha não autoriza.
+      </p>
+    </div>
+  );
+
+  const home = (
+    <>
+      <header className="page-head">
+        <div>
+          <h1>Minha Casa</h1>
+          <p className="subtitle">
+            {devices.length > 0
+              ? `${devices.length} ${devices.length === 1 ? "dispositivo listado" : "dispositivos listados"}`
+              : "Nenhum dispositivo listado ainda"}
+            {homeVersion ? ` · Home Assistant ${homeVersion}` : " · Home Assistant não conectado"}
+          </p>
+        </div>
+        <button className="btn btn-soft" onClick={() => setScreen("voice")}>
+          <Icon d={ICONS.voice} size={18} /> Voz
+        </button>
+      </header>
+      {browserNotice}{errorNotice}{noticeBar}
+      {approvalCard}
+      {reportCard}
+      {scenes.length > 0 && (
+        <>
+          <h2 className="section-title">Cenas rápidas</h2>
+          <div className="scene-grid">
+            {scenes.map((device) => (
+              <button key={device.entityId} className="scene-card" disabled={busy || !device.available}
+                onClick={() => run(async () => {
+                  setReport(null);
+                  setPlan(await invoke<PendingPlan>("propose_home_scene", { entityId: device.entityId }));
+                })}>
+                <Icon d={ICONS.scene} />
+                <span>{device.name}</span>
+                <span className="muted small">{device.available ? "Ativar (pede aprovação)" : "indisponível"}</span>
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+      <h2 className="section-title">Acessórios</h2>
+      {accessories.length === 0 ? (
+        <section className="card empty">
+          <p className="muted">
+            {homeVersion
+              ? "Conectado, mas nenhum acessório foi listado. Toque em “Listar dispositivos”."
+              : "Conecte o Home Assistant abaixo para listar luzes, interruptores e cenas reais da sua casa. Fechaduras e alarmes não são controlados."}
+          </p>
+        </section>
+      ) : (
+        <div className="device-grid">
+          {accessories.map((device) => {
+            const on = device.state === "on";
+            return (
+              <article key={device.entityId} className={`device-card ${on ? "device-on" : ""}`}>
+                <div className="device-top">
+                  <span className="device-icon"><Icon d={deviceIcon(device.domain)} /></span>
+                  <span className={device.available ? (on ? "state-on" : "muted small") : "muted small"}>
+                    {device.available ? device.state : "indisponível"}
+                  </span>
+                </div>
+                <strong>{device.name}</strong>
+                <span className="muted small">{device.entityId}</span>
+                <div className="actions">
+                  <button className="btn btn-small" disabled={busy || !device.available || on}
+                    onClick={() => run(async () => {
                       setReport(null);
                       setPlan(await invoke<PendingPlan>("propose_home_action", { entityId: device.entityId, on: true }));
                     })}>Ligar</button>
-                    <button className="btn" disabled={busy || !device.available || device.state === "off"} onClick={() => run(async () => {
+                  <button className="btn btn-small" disabled={busy || !device.available || !on}
+                    onClick={() => run(async () => {
                       setReport(null);
                       setPlan(await invoke<PendingPlan>("propose_home_action", { entityId: device.entityId, on: false }));
                     })}>Desligar</button>
-                  </span>
-                )}
-              </li>
-            ))}
-            {devices.length === 0 && <li className="muted">Nenhum dispositivo listado ainda.</li>}
-          </ul>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      )}
+      <p className="muted small">
+        Ligar/desligar gera proposta para sua aprovação e o estado real é
+        confirmado depois do comando — nunca presumido.
+      </p>
+      <section className="card" aria-label="Configuração do Home Assistant">
+        <button className="disclosure" aria-expanded={showHomeConfig} onClick={() => setShowHomeConfig(!showHomeConfig)}>
+          <span>Home Assistant</span>
+          <span className="muted small">{homeVersion ? `conectado · ${homeVersion}` : homeHasToken ? "token guardado" : "configurar"}</span>
+        </button>
+        {showHomeConfig && (
+          <>
+            <p className="muted">
+              Integração local: o token de longa duração fica no cofre do
+              sistema, nunca no banco.
+            </p>
+            <div className="form-grid">
+              <label>URL do Home Assistant<input value={homeUrl} onChange={(e) => setHomeUrl(e.target.value)} /></label>
+              <label>Token de longa duração<input type="password" value={homeToken} onChange={(e) => setHomeToken(e.target.value)} placeholder={homeHasToken ? "•••••••• (guardado)" : "cole o token (fica no cofre)"} autoComplete="off" /></label>
+            </div>
+            <div className="actions">
+              <button className="btn btn-primary" disabled={busy} onClick={() => run(async () => {
+                const saved = await invoke<HomeConfigView>("save_home_config", { baseUrl: homeUrl, token: homeToken || null });
+                setHomeToken(""); setHomeVersion(saved.version); setHomeHasToken(saved.hasToken);
+                setNotice(saved.version ? `Home Assistant conectado (versão ${saved.version}).` : "Configuração salva, mas o Home Assistant não respondeu. Confira URL, rede local e token.");
+                if (saved.version) setDevices(await invoke("list_home_devices"));
+              })}>Salvar e testar conexão</button>
+              <button className="btn" disabled={busy} onClick={() => run(async () => {
+                setDevices(await invoke("list_home_devices"));
+              })}>Listar dispositivos</button>
+            </div>
+          </>
+        )}
+      </section>
+    </>
+  );
+
+  const approvals = (
+    <>
+      <header className="page-head">
+        <div>
+          <h1>Aprovações</h1>
+          <p className="subtitle">Nada muda de estado sem a sua confirmação específica.</p>
+        </div>
+        <button className="btn" disabled={busy} onClick={() => run(refreshPanels)}>Atualizar</button>
+      </header>
+      {browserNotice}{errorNotice}{noticeBar}
+      {plan ? approvalCard : (
+        <section className="card empty">
+          <p className="muted">Nenhuma aprovação pendente. Quando o agente propuser uma ação, ela aparece aqui e no Chat.</p>
         </section>
-
-
-        <section className="card" aria-label="Controle remoto">
-          <h2>Controle remoto seguro</h2>
-          <p className="muted">
-            O gateway não abre portas da sua rede: ele busca comandos assinados
-            num broker substituível (conexão de saída) e só aceita dispositivos
-            pareados, com escopo mínimo, validade de 5 minutos e bloqueio de
-            repetição. Comando válido vira proposta aguardando a sua aprovação.
-          </p>
-          <div className="actions">
-            <button className="btn" disabled={busy} onClick={() => run(async () => {
-              const view = await invoke<{ devices: { id: string; name: string; scopes: string[]; revoked: boolean }[]; emergencyLock: boolean; brokerUrl: string }>("get_gateway");
-              setGateway(view); setBrokerUrl(view.brokerUrl);
-            })}>Ver dispositivos pareados</button>
-            <button className={gateway?.emergencyLock ? "btn btn-primary" : "btn btn-danger"} disabled={busy} onClick={() => run(async () => {
-              setGateway(await invoke("set_emergency_lock", { on: !gateway?.emergencyLock }));
-            })}>
-              {gateway?.emergencyLock ? "Emergency Lock ATIVO — liberar" : "Ativar Emergency Lock"}
-            </button>
-          </div>
-          <ul className="files">
-            {(gateway?.devices ?? []).map((device) => (
-              <li key={device.id}>
-                <span>{device.revoked ? "🚫" : "📱"} {device.name}
-                  <span className="muted"> · {device.scopes.join(", ")}{device.revoked ? " · revogado" : ""}</span>
-                </span>
-                {!device.revoked && (
-                  <button className="btn" disabled={busy} onClick={() => run(async () => {
-                    setGateway(await invoke("revoke_device", { id: device.id }));
-                  })}>Revogar</button>
-                )}
-              </li>
-            ))}
-            {(gateway?.devices ?? []).length === 0 && <li className="muted">Nenhum dispositivo pareado ainda.</li>}
-          </ul>
-          <div className="form-grid">
-            <label>Nome do dispositivo<input value={pairName} onChange={(e) => setPairName(e.target.value)} placeholder="Ex.: Celular" /></label>
-            <label>Chave pública do dispositivo (64 hex)<input value={pairKey} onChange={(e) => setPairKey(e.target.value)} placeholder="chave gerada no outro aparelho" autoComplete="off" /></label>
-            <label className="check">
-              <input type="checkbox" checked={pairControl} onChange={(e) => setPairControl(e.target.checked)} />
-              Permitir controlar dispositivos da casa (sem isso, só leitura)
-            </label>
-            <label>URL do broker<input value={brokerUrl} onChange={(e) => setBrokerUrl(e.target.value)} placeholder="https://seu-broker.exemplo" /></label>
-          </div>
-          <div className="actions">
-            <button className="btn" disabled={busy || !pairName.trim() || pairKey.trim().length !== 64} onClick={() => run(async () => {
-              setGateway(await invoke("pair_device", { name: pairName, publicKeyHex: pairKey, allowControl: pairControl, allowCritical: false }));
-              setPairName(""); setPairKey("");
-              setNotice("Dispositivo pareado. Ações críticas (fechadura/alarme) não foram concedidas.");
-            })}>Parear dispositivo</button>
-            <button className="btn" disabled={busy || !brokerUrl.trim()} onClick={() => run(async () => {
-              const plan = await invoke<PendingPlan | null>("poll_remote_commands", { brokerUrl });
-              if (plan) { setReport(null); setPlan(plan); setNotice("Comando remoto verificado aguardando sua aprovação."); }
-              else setNotice("Nenhum comando remoto válido pendente.");
-            })}>Buscar comandos remotos</button>
-          </div>
-        </section>
-
-
-        <section className="card" aria-label="Agentes e interoperabilidade">
-          <h2>Agentes e interoperabilidade</h2>
-          <p className="muted">
-            MCP expõe as ferramentas do AGENTFLOW como propostas aprovaveis —
-            agente externo nunca executa direto. Adaptadores sem API pública
-            comprovada aparecem como indisponíveis, sem fingir integração.
-          </p>
-          <div className="actions">
-            <button className="btn" disabled={busy} onClick={() => run(async () => {
-              const statuses = await invoke<{ name: string; available: boolean; note: string }[]>("adapter_statuses");
-              setNotice(statuses.map((a) => `${a.available ? "✅" : "⏳"} ${a.name}: ${a.note}`).join(" · "));
-            })}>Ver adaptadores</button>
-            <button className="btn" disabled={busy} onClick={() => run(async () => {
-              const bundle = await invoke<string>("export_sync");
-              setNotice(`Pacote de sync seletiva gerado (${bundle.length} caracteres, sem segredos, com checksum).`);
-            })}>Exportar sync seletiva</button>
-          </div>
-          <p className="muted">
-            Plugins de terceiros não herdam permissões: cada capacidade exige
-            concessão sua, e capacidade crítica não é concedível a plugin.
-            Mobile (Android/iOS) compartilha núcleo e interface via Tauri;
-            binário mobile ainda não publicado — ver <code>apps/mobile</code>.
-          </p>
-        </section>
-
-        <section className="card" aria-label="Memória e segurança">
-          <h2>Memória contextual</h2>
-          <p className="muted">O que você guardar aqui entra como contexto do agente — como dado, nunca como ordem. Você pode apagar quando quiser.</p>
-          <ul className="files">
-            {memory.map((item) => (
-              <li key={item.id}>
-                <span>[{item.kind}] {item.content}</span>
-                <button className="btn" disabled={busy} onClick={() => run(async () => { await invoke("delete_memory", { id: item.id }); await refreshPanels(); })}>Apagar</button>
-              </li>
-            ))}
-            {memory.length === 0 && <li className="muted">Nenhuma memória guardada.</li>}
-          </ul>
-          <div className="form-grid">
-            <label>Nova memória<input value={memoryText} onChange={(e) => setMemoryText(e.target.value)} placeholder="Ex.: prefiro resumos curtos em português" /></label>
-          </div>
-          <div className="actions">
-            <button className="btn" disabled={busy || !memoryText.trim()} onClick={() => run(async () => { await invoke("add_memory", { kind: "preferencia", content: memoryText }); setMemoryText(""); await refreshPanels(); })}>Guardar memória</button>
-            <button className={killSwitch ? "btn btn-primary" : "btn"} disabled={busy} onClick={() => run(async () => { const on = await invoke<boolean>("set_kill_switch", { on: !killSwitch }); setKillSwitch(on); setNotice(on ? "Kill Switch LIGADO: propostas e execuções bloqueadas." : "Kill Switch desligado."); })}>
-              Kill Switch: {killSwitch ? "LIGADO" : "desligado"}
-            </button>
-          </div>
-        </section>
-
-        <section className="card" aria-label="Histórico e auditoria">
-          <h2>Histórico e auditoria</h2>
-          <button className="btn" disabled={busy} onClick={() => run(refreshPanels)}>Atualizar</button>
-          {activity && (
-            <>
-              <ul className="audit">
-                {activity.messages.map(([role, content], i) => (
-                  <li key={i}>{role}: {content}</li>
-                ))}
-              </ul>
-              <ul className="audit">
-                {activity.audit.map((event) => (
-                  <li key={event.id}>{event.actor} · {event.action} · {event.decision} · {event.outcome}</li>
-                ))}
-              </ul>
-            </>
-          )}
-        </section>
-
-
-        <section className="card" aria-label="Rotinas e tarefas">
-          <h2>Rotinas</h2>
-          <p className="muted">Rotina reutiliza objetivo e pasta; executar gera proposta que ainda passa pela sua aprovação.</p>
-          <ul className="files">
-            {routines.map((routine) => (
-              <li key={routine.id}>
-                <span>{routine.name} · {routine.schedule} · {routine.objective}</span>
-                <span className="actions">
-                  <button className="btn" disabled={busy || !routine.enabled} onClick={() => run(async () => { setReport(null); setPlan(await invoke<PendingPlan>("run_routine", { id: routine.id, useSimulated: simulated })); })}>Executar</button>
-                  <button className="btn" disabled={busy} onClick={() => run(async () => { setRoutines(await invoke("delete_routine", { id: routine.id })); })}>Apagar</button>
-                </span>
-              </li>
-            ))}
-            {routines.length === 0 && <li className="muted">Nenhuma rotina cadastrada.</li>}
-          </ul>
-          <div className="form-grid">
-            <label>Nome da rotina (usa objetivo e pasta acima)<input value={routineName} onChange={(e) => setRoutineName(e.target.value)} placeholder="Ex.: Organizar Downloads" /></label>
-          </div>
-          <button className="btn" disabled={busy || !routineName.trim() || !folder.trim()} onClick={() => run(async () => {
-            setRoutines(await invoke("create_routine", { name: routineName, objective, folder, schedule: "manual" }));
-            setRoutineName("");
-          })}>Salvar rotina</button>
-
-          <h2 style={{ marginTop: 24 }}>Tarefas recentes</h2>
-          <ul className="audit">
+      )}
+      {reportCard}
+      <section className="card" aria-label="Segurança">
+        <div className="card-head">
+          <h2>Kill Switch</h2>
+          <span className={`chip ${killSwitch ? "chip-wait" : "chip-soft"}`}>{killSwitch ? "LIGADO" : "desligado"}</span>
+        </div>
+        <p className="muted">Com o Kill Switch ligado, propostas e execuções ficam bloqueadas até você liberar.</p>
+        <button className={killSwitch ? "btn btn-primary" : "btn btn-danger"} disabled={busy}
+          onClick={() => run(async () => {
+            const on = await invoke<boolean>("set_kill_switch", { on: !killSwitch });
+            setKillSwitch(on);
+            setNotice(on ? "Kill Switch LIGADO: propostas e execuções bloqueadas." : "Kill Switch desligado.");
+          })}>
+          {killSwitch ? "Desligar Kill Switch" : "Ligar Kill Switch"}
+        </button>
+      </section>
+      <section className="card" aria-label="Histórico e auditoria">
+        <h2>Histórico e auditoria</h2>
+        {tasks.length > 0 && (
+          <ul className="rows">
             {tasks.map((task) => (
-              <li key={task.id}>{task.state} · {task.objective}</li>
+              <li key={task.id}>
+                <span className="row-main">{task.objective}</span>
+                <span className={`chip ${task.state === "verified" ? "chip-done" : "chip-soft"}`}>{task.state}</span>
+              </li>
             ))}
-            {tasks.length === 0 && <li>Nenhuma tarefa ainda.</li>}
           </ul>
-        </section>
+        )}
+        {activity && activity.messages.length > 0 && (
+          <ul className="audit">
+            {activity.messages.map(([role, content], i) => (
+              <li key={i}>{role}: {content}</li>
+            ))}
+          </ul>
+        )}
+        {activity && activity.audit.length > 0 ? (
+          <ul className="audit">
+            {activity.audit.map((event) => (
+              <li key={event.id}>{event.actor} · {event.action} · {event.decision} · {event.outcome}</li>
+            ))}
+          </ul>
+        ) : (
+          <p className="muted">Nenhum evento de auditoria ainda.</p>
+        )}
+      </section>
+    </>
+  );
 
-        <section className="card" aria-label="Roadmap">
-          <h2>Roadmap</h2>
-          <ul className="roadmap">
-            {ROADMAP.map((item) => (
-              <li key={item.phase}>
-                <span className="roadmap-phase">{item.phase}</span>
-                <span className="roadmap-label">{item.label}</span>
-                <span className={`chip chip-${item.state === "concluída" ? "done" : item.state === "em andamento" ? "active" : "planned"}`}>
-                  {item.state}
+  const agents = (
+    <>
+      <header className="page-head">
+        <div>
+          <h1>Agentes</h1>
+          <p className="subtitle">Interoperabilidade sem fingir integração: o que não tem API pública aparece indisponível.</p>
+        </div>
+      </header>
+      {browserNotice}{errorNotice}{noticeBar}
+      <section className="card" aria-label="Adaptadores">
+        <div className="card-head">
+          <h2>Adaptadores</h2>
+          <button className="btn btn-small" disabled={busy} onClick={() => run(async () => {
+            setAdapters(await invoke<AdapterStatus[]>("adapter_statuses"));
+          })}>Atualizar</button>
+        </div>
+        {adapters.length === 0 ? (
+          <p className="muted">Estado dos adaptadores indisponível neste ambiente.</p>
+        ) : (
+          <ul className="rows">
+            {adapters.map((adapter) => (
+              <li key={adapter.name}>
+                <span className="row-main">{adapter.name}<span className="muted small"> · {adapter.note}</span></span>
+                <span className={`chip ${adapter.available ? "chip-done" : "chip-soft"}`}>
+                  {adapter.available ? "disponível" : "indisponível"}
                 </span>
               </li>
             ))}
           </ul>
-        </section>
+        )}
+        <p className="muted">
+          MCP expõe as ferramentas do AGENTFLOW como propostas aprovaveis —
+          agente externo nunca executa direto. Plugins de terceiros não herdam
+          permissões: cada capacidade exige concessão sua, e capacidade crítica
+          não é concedível a plugin.
+        </p>
+        <div className="actions">
+          <button className="btn" disabled={busy} onClick={() => run(async () => {
+            const bundle = await invoke<string>("export_sync");
+            setNotice(`Pacote de sync seletiva gerado (${bundle.length} caracteres, sem segredos, com checksum).`);
+          })}>Exportar sync seletiva</button>
+        </div>
+      </section>
+    </>
+  );
 
-        <section className="card" aria-label="Princípios">
-          <h2>Como o AGENTFLOW vai operar</h2>
-          <ul className="principles">
-            <li>A IA propõe; o Policy Engine decide; ferramentas registradas executam.</li>
-            <li>Nenhuma ação é declarada concluída sem verificação do resultado real.</li>
-            <li>Dados primários no seu dispositivo; sincronização opcional e seletiva.</li>
-            <li>Ações críticas sempre pedem confirmação específica.</li>
-          </ul>
-        </section>
-      </main>
+  const memoryScreen = (
+    <>
+      <header className="page-head">
+        <div>
+          <h1>Memória e rotinas</h1>
+          <p className="subtitle">Contexto seu, no seu dispositivo. Memória entra como dado, nunca como ordem.</p>
+        </div>
+      </header>
+      {browserNotice}{errorNotice}{noticeBar}
+      {approvalCard}
+      <section className="card" aria-label="Memória contextual">
+        <h2>Memória contextual</h2>
+        <ul className="rows">
+          {memory.map((item) => (
+            <li key={item.id}>
+              <span className="row-main"><span className="muted small">[{item.kind}]</span> {item.content}</span>
+              <button className="btn btn-small" disabled={busy} onClick={() => run(async () => { await invoke("delete_memory", { id: item.id }); await refreshPanels(); })}>Apagar</button>
+            </li>
+          ))}
+          {memory.length === 0 && <li className="muted">Nenhuma memória guardada.</li>}
+        </ul>
+        <div className="form-grid">
+          <label>Nova memória<input value={memoryText} onChange={(e) => setMemoryText(e.target.value)} placeholder="Ex.: prefiro resumos curtos em português" /></label>
+        </div>
+        <button className="btn btn-primary" disabled={busy || !memoryText.trim()} onClick={() => run(async () => { await invoke("add_memory", { kind: "preferencia", content: memoryText }); setMemoryText(""); await refreshPanels(); })}>Guardar memória</button>
+      </section>
+      <section className="card" aria-label="Rotinas">
+        <h2>Rotinas</h2>
+        <p className="muted">Rotina reutiliza objetivo e pasta; executar gera proposta que ainda passa pela sua aprovação.</p>
+        <ul className="rows">
+          {routines.map((routine) => (
+            <li key={routine.id}>
+              <span className="row-main">{routine.name}<span className="muted small"> · {routine.schedule} · {routine.objective}</span></span>
+              <span className="actions">
+                <button className="btn btn-small" disabled={busy || !routine.enabled} onClick={() => run(async () => { setReport(null); setPlan(await invoke<PendingPlan>("run_routine", { id: routine.id, useSimulated: simulated })); setScreen("approvals"); })}>Executar</button>
+                <button className="btn btn-small" disabled={busy} onClick={() => run(async () => { setRoutines(await invoke("delete_routine", { id: routine.id })); })}>Apagar</button>
+              </span>
+            </li>
+          ))}
+          {routines.length === 0 && <li className="muted">Nenhuma rotina cadastrada.</li>}
+        </ul>
+        <div className="form-grid">
+          <label>Objetivo da rotina<input value={objective} onChange={(e) => setObjective(e.target.value)} /></label>
+          <label>Pasta autorizada<input value={folder} onChange={(e) => setFolder(e.target.value)} placeholder="/home/voce/Downloads" /></label>
+          <label>Nome da rotina<input value={routineName} onChange={(e) => setRoutineName(e.target.value)} placeholder="Ex.: Organizar Downloads" /></label>
+        </div>
+        <button className="btn" disabled={busy || !routineName.trim() || !folder.trim()} onClick={() => run(async () => {
+          setRoutines(await invoke("create_routine", { name: routineName, objective, folder, schedule: "manual" }));
+          setRoutineName("");
+        })}>Salvar rotina</button>
+      </section>
+    </>
+  );
+
+  const gatewayScreen = (
+    <>
+      <header className="page-head">
+        <div>
+          <h1>Dispositivos</h1>
+          <p className="subtitle">Controle remoto seguro: sem abrir portas, comandos assinados e revogação imediata.</p>
+        </div>
+      </header>
+      {browserNotice}{errorNotice}{noticeBar}
+      {approvalCard}
+      <section className="card" aria-label="Controle remoto seguro">
+        <div className="card-head">
+          <h2>Gateway</h2>
+          <span className={`chip ${gateway?.emergencyLock ? "chip-wait" : "chip-soft"}`}>
+            {gateway?.emergencyLock ? "Emergency Lock ATIVO" : "Emergency Lock desligado"}
+          </span>
+        </div>
+        <p className="muted">
+          O gateway busca comandos assinados num broker substituível (conexão
+          de saída) e só aceita dispositivos pareados, com escopo mínimo,
+          validade de 5 minutos e bloqueio de repetição. Comando válido vira
+          proposta aguardando a sua aprovação.
+        </p>
+        <div className="actions">
+          <button className="btn" disabled={busy} onClick={() => run(async () => {
+            const view = await invoke<GatewayView>("get_gateway");
+            setGateway(view); setBrokerUrl(view.brokerUrl);
+          })}>Ver dispositivos pareados</button>
+          <button className={gateway?.emergencyLock ? "btn btn-primary" : "btn btn-danger"} disabled={busy} onClick={() => run(async () => {
+            setGateway(await invoke("set_emergency_lock", { on: !gateway?.emergencyLock }));
+          })}>
+            {gateway?.emergencyLock ? "Liberar Emergency Lock" : "Ativar Emergency Lock"}
+          </button>
+        </div>
+        <ul className="rows">
+          {(gateway?.devices ?? []).map((device) => (
+            <li key={device.id}>
+              <span className="row-main">{device.revoked ? "🚫" : "📱"} {device.name}
+                <span className="muted small"> · {device.scopes.join(", ")}{device.revoked ? " · revogado" : ""}</span>
+              </span>
+              {!device.revoked && (
+                <button className="btn btn-small" disabled={busy} onClick={() => run(async () => {
+                  setGateway(await invoke("revoke_device", { id: device.id }));
+                })}>Revogar</button>
+              )}
+            </li>
+          ))}
+          {(gateway?.devices ?? []).length === 0 && <li className="muted">Nenhum dispositivo pareado ainda.</li>}
+        </ul>
+        <div className="form-grid">
+          <label>Nome do dispositivo<input value={pairName} onChange={(e) => setPairName(e.target.value)} placeholder="Ex.: Celular" /></label>
+          <label>Chave pública do dispositivo (64 hex)<input value={pairKey} onChange={(e) => setPairKey(e.target.value)} placeholder="chave gerada no outro aparelho" autoComplete="off" /></label>
+          <label className="check">
+            <input type="checkbox" checked={pairControl} onChange={(e) => setPairControl(e.target.checked)} />
+            Permitir controlar dispositivos da casa (sem isso, só leitura)
+          </label>
+          <label>URL do broker<input value={brokerUrl} onChange={(e) => setBrokerUrl(e.target.value)} placeholder="https://seu-broker.exemplo" /></label>
+        </div>
+        <div className="actions">
+          <button className="btn btn-primary" disabled={busy || !pairName.trim() || pairKey.trim().length !== 64} onClick={() => run(async () => {
+            setGateway(await invoke("pair_device", { name: pairName, publicKeyHex: pairKey, allowControl: pairControl, allowCritical: false }));
+            setPairName(""); setPairKey("");
+            setNotice("Dispositivo pareado. Ações críticas (fechadura/alarme) não foram concedidas.");
+          })}>Parear dispositivo</button>
+          <button className="btn" disabled={busy || !brokerUrl.trim()} onClick={() => run(async () => {
+            const remote = await invoke<PendingPlan | null>("poll_remote_commands", { brokerUrl });
+            if (remote) { setReport(null); setPlan(remote); setScreen("approvals"); }
+            else setNotice("Nenhum comando remoto válido pendente.");
+          })}>Buscar comandos remotos</button>
+        </div>
+      </section>
+    </>
+  );
+
+  const settings = (
+    <>
+      <header className="page-head">
+        <div>
+          <h1>Configurações</h1>
+          <p className="subtitle">
+            {load.kind === "ready"
+              ? `AGENTFLOW ${load.status.appVersion} · ${load.status.phase} · banco local v${load.status.schemaVersion} · núcleo ${coreReady ? "pronto" : "indisponível"}`
+              : "Provedor de IA, roadmap e princípios."}
+          </p>
+        </div>
+      </header>
+      {browserNotice}{errorNotice}{noticeBar}
+      <section className="card" aria-label="Provedor de IA">
+        <h2>Provedor de IA</h2>
+        <p className="muted">
+          Qualquer API compatível com OpenAI (OpenAI, OpenRouter, Ollama local…).
+          A chave é sua e fica no cofre do sistema operacional — nunca no banco.
+          {provider?.hasKey ? " Chave já guardada no cofre." : " Nenhuma chave guardada ainda."}
+        </p>
+        <div className="form-grid">
+          <label>URL base<input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} /></label>
+          <label>Modelo<input value={model} onChange={(e) => setModel(e.target.value)} /></label>
+          <label>Chave de API<input type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder={provider?.hasKey ? "•••••••• (guardada)" : "cole a sua chave"} autoComplete="off" /></label>
+          <label className="check">
+            <input type="checkbox" checked={simulated} onChange={(e) => setSimulated(e.target.checked)} />
+            Usar provedor simulado (sem chave, para testar o fluxo)
+          </label>
+        </div>
+        <button className="btn btn-primary" onClick={saveProvider} disabled={busy}>Salvar provedor</button>
+      </section>
+      <section className="card" aria-label="Roadmap">
+        <h2>Roadmap</h2>
+        <ul className="roadmap">
+          {ROADMAP.map((item) => (
+            <li key={item.phase}>
+              <span className="roadmap-phase">{item.phase}</span>
+              <span className="roadmap-label">{item.label}</span>
+              <span className="chip chip-done">{item.state}</span>
+            </li>
+          ))}
+        </ul>
+        <p className="muted small">
+          Pendências honestas: assinatura de builds/lojas, iOS, validação com
+          hardware real e adaptadores sem API pública.
+        </p>
+      </section>
+      <section className="card" aria-label="Princípios">
+        <h2>Como o AGENTFLOW opera</h2>
+        <ul className="principles">
+          <li>A IA propõe; o Policy Engine decide; ferramentas registradas executam.</li>
+          <li>Nenhuma ação é declarada concluída sem verificação do resultado real.</li>
+          <li>Dados primários no seu dispositivo; sincronização opcional e seletiva.</li>
+          <li>Ações críticas sempre pedem confirmação específica.</li>
+        </ul>
+      </section>
+    </>
+  );
+
+  const more = (
+    <>
+      <header className="page-head">
+        <div>
+          <h1>Mais</h1>
+          <p className="subtitle">
+            {load.kind === "ready" ? `AGENTFLOW ${load.status.appVersion} · núcleo ${coreReady ? "pronto" : "indisponível"}` : "AGENTFLOW"}
+          </p>
+        </div>
+      </header>
+      {browserNotice}{errorNotice}{noticeBar}
+      <nav className="more-list" aria-label="Mais opções">
+        {([
+          ["dashboard", ICONS.dashboard, "Dashboard", "resumo e atividade"],
+          ["agents", ICONS.agents, "Agentes", "MCP, AG-UI e adaptadores"],
+          ["memory", ICONS.memory, "Memória e rotinas", `${memory.length} memórias · ${routines.length} rotinas`],
+          ["gateway", ICONS.devices, "Dispositivos", "gateway e controle remoto"],
+          ["settings", ICONS.settings, "Configurações", "provedor de IA e roadmap"],
+        ] as [Screen, string, string, string][]).map(([target, icon, label, hint]) => (
+          <button key={target} className="more-item" onClick={() => setScreen(target)}>
+            <span className="more-icon"><Icon d={icon} /></span>
+            <span className="row-main">{label}<span className="muted small"> · {hint}</span></span>
+            <span className="muted" aria-hidden="true">›</span>
+          </button>
+        ))}
+      </nav>
+      <p className="muted small center">Seu dispositivo. Seu agente. Seu controle.</p>
+    </>
+  );
+
+  const screens: Record<Screen, ReactNode> = {
+    dashboard, chat, voice, home, approvals,
+    agents, memory: memoryScreen, gateway: gatewayScreen, settings, more,
+  };
+
+  const sidebarGroups: { label: string; items: [Screen, string, string][] }[] = [
+    {
+      label: "Operação",
+      items: [
+        ["dashboard", ICONS.dashboard, "Dashboard"],
+        ["chat", ICONS.chat, "Central de comando"],
+        ["voice", ICONS.voice, "Modo voz"],
+        ["home", ICONS.home, "Casa inteligente"],
+        ["agents", ICONS.agents, "Agentes"],
+      ],
+    },
+    {
+      label: "Controle e segurança",
+      items: [
+        ["approvals", ICONS.shield, "Aprovações"],
+        ["memory", ICONS.memory, "Memória e rotinas"],
+        ["gateway", ICONS.devices, "Dispositivos"],
+        ["settings", ICONS.settings, "Configurações"],
+      ],
+    },
+  ];
+
+  const bottomTabs: [Screen, string, string][] = [
+    ["chat", ICONS.chat, "Chat"],
+    ["voice", ICONS.voice, "Voz"],
+    ["home", ICONS.home, "Casa"],
+    ["approvals", ICONS.shield, "Aprovações"],
+    ["more", ICONS.more, "Mais"],
+  ];
+  const moreActive = ["more", "dashboard", "agents", "memory", "gateway", "settings"].includes(screen);
+
+  return (
+    <div className={`shell ${screen === "voice" ? "shell-voice" : ""}`}>
+      <aside className="sidebar" aria-label="Navegação principal">
+        <div className="brand">
+          <span className="brand-mark" aria-hidden="true" />
+          <strong>AGENTFLOW</strong>
+          <span className="core-state">
+            <span className={`dot ${coreReady ? "dot-on" : "dot-off"}`} />
+            {load.kind === "ready" ? `v${load.status.appVersion}` : "local"}
+          </span>
+        </div>
+        <nav>
+          {sidebarGroups.map((group) => (
+            <div key={group.label} className="nav-group">
+              <span className="nav-group-label">{group.label}</span>
+              {group.items.map(([target, icon, label]) => (
+                <button key={target}
+                  className={`nav-item ${screen === target ? "nav-item-active" : ""}`}
+                  aria-current={screen === target ? "page" : undefined}
+                  onClick={() => setScreen(target)}>
+                  <Icon d={icon} size={19} />
+                  <span>{label}</span>
+                  {target === "approvals" && plan && <span className="badge">1</span>}
+                </button>
+              ))}
+            </div>
+          ))}
+        </nav>
+        <div className="sidebar-foot">
+          <span className="muted small">Motor de IA</span>
+          <strong>{simulated ? "Simulado" : model}</strong>
+          <span className="muted small">{provider?.hasKey ? "chave no cofre" : "sem chave guardada"}</span>
+        </div>
+      </aside>
+
+      <main className="content">{screens[screen]}</main>
+
+      <nav className="bottom-bar" aria-label="Navegação">
+        {bottomTabs.map(([target, icon, label]) => {
+          const active = target === "more" ? moreActive : screen === target;
+          return (
+            <button key={target} className={`tab ${active ? "tab-active" : ""}`}
+              aria-current={active ? "page" : undefined}
+              onClick={() => setScreen(target)}>
+              <span className="tab-icon">
+                <Icon d={icon} size={23} />
+                {target === "approvals" && plan && <span className="badge badge-tab">1</span>}
+              </span>
+              <span>{label}</span>
+            </button>
+          );
+        })}
+      </nav>
     </div>
   );
 }
