@@ -5,6 +5,21 @@ versionamento semântico a partir da primeira release.
 
 ## Não lançado
 
+## 0.2.0 — 2026-12-13
+
+### Fase 5 — Assistente e organização de releases
+
+- Chat contínuo com histórico e memória como contexto; chat não executa
+  ferramenta (agir continua exigindo tarefa aprovada).
+- Voz por botão: falar com o assistente e ditar o objetivo
+  (reconhecimento do sistema/navegador, com aviso honesto quando não
+  suportado) e ouvir respostas em voz alta, opcional.
+- Rotinas reutilizáveis (executar gera proposta com aprovação), lista de
+  tarefas recentes e notificação do sistema ao concluir tarefa verificada.
+- Organização: versionamento semântico documentado, workflow de release com
+  instaladores Windows/macOS/Linux em rascunho ao criar tag, índice de
+  documentação e milestones por fase no GitHub.
+
 ### Fases 2–4 — memória, ferramentas desktop e segurança (em andamento)
 
 - Memória contextual do usuário (guardar, listar, apagar), injetada como

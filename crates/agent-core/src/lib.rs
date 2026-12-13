@@ -15,7 +15,8 @@ const MIGRATION_0001: &str = include_str!("../../../database/migrations/0001_fou
 
 /// Migrações conhecidas, em ordem. Nunca edite uma migração já publicada:
 /// crie a próxima.
-const MIGRATIONS: &[(i64, &str)] = &[(1, MIGRATION_0001)];
+const MIGRATION_0002: &str = include_str!("../../../database/migrations/0002_routines.sql");
+const MIGRATIONS: &[(i64, &str)] = &[(1, MIGRATION_0001), (2, MIGRATION_0002)];
 
 #[derive(Debug, Error)]
 pub enum CoreError {
@@ -26,6 +27,9 @@ pub enum CoreError {
     #[error("tarefa não encontrada: {0}")]
     TaskNotFound(Uuid),
 }
+
+/// Rotina cadastrada: (id, nome, objetivo, pasta, agenda, ativa).
+pub type Routine = (Uuid, String, String, String, String, bool);
 
 pub struct AgentCore {
     db: Connection,
@@ -515,6 +519,123 @@ impl AgentCore {
         self.set_setting("agent.kill_switch", if on { "on" } else { "off" })
     }
 
+    /// Cria uma rotina (tarefa recorrente ou manual reutilizável).
+    ///
+    /// # Errors
+    /// Falha de escrita do SQLite.
+    pub fn create_routine(
+        &self,
+        name: &str,
+        objective: &str,
+        folder: &str,
+        schedule: &str,
+    ) -> Result<Uuid, CoreError> {
+        let id = Uuid::new_v4();
+        self.db.execute(
+            "INSERT INTO routines (id, name, objective, folder, schedule, enabled, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6)",
+            params![
+                id.to_string(),
+                name,
+                objective,
+                folder,
+                schedule,
+                Utc::now().to_rfc3339()
+            ],
+        )?;
+        Ok(id)
+    }
+
+    /// Rotinas cadastradas: (id, nome, objetivo, pasta, agenda, ativa).
+    ///
+    /// # Errors
+    /// Falha de leitura do SQLite.
+    pub fn list_routines(&self) -> Result<Vec<Routine>, CoreError> {
+        let mut stmt = self.db.prepare(
+            "SELECT id, name, objective, folder, schedule, enabled FROM routines ORDER BY created_at",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, i64>(5)? != 0,
+            ))
+        })?;
+        let mut routines = Vec::new();
+        for row in rows {
+            let (id, name, objective, folder, schedule, enabled) = row?;
+            routines.push((
+                Uuid::parse_str(&id).unwrap_or_default(),
+                name,
+                objective,
+                folder,
+                schedule,
+                enabled,
+            ));
+        }
+        Ok(routines)
+    }
+
+    /// Ativa/desativa ou apaga uma rotina.
+    ///
+    /// # Errors
+    /// Falha de escrita do SQLite.
+    pub fn set_routine_enabled(&self, id: Uuid, enabled: bool) -> Result<(), CoreError> {
+        self.db.execute(
+            "UPDATE routines SET enabled = ?1 WHERE id = ?2",
+            params![i64::from(enabled), id.to_string()],
+        )?;
+        Ok(())
+    }
+
+    /// # Errors
+    /// Falha de escrita do SQLite.
+    pub fn delete_routine(&self, id: Uuid) -> Result<(), CoreError> {
+        self.db.execute(
+            "DELETE FROM routines WHERE id = ?1",
+            params![id.to_string()],
+        )?;
+        Ok(())
+    }
+
+    /// Marca a última execução de uma rotina.
+    ///
+    /// # Errors
+    /// Falha de escrita do SQLite.
+    pub fn mark_routine_run(&self, id: Uuid) -> Result<(), CoreError> {
+        self.db.execute(
+            "UPDATE routines SET last_run_at = ?1 WHERE id = ?2",
+            params![Utc::now().to_rfc3339(), id.to_string()],
+        )?;
+        Ok(())
+    }
+
+    /// Tarefas recentes: (id, objetivo, estado).
+    ///
+    /// # Errors
+    /// Falha de leitura do SQLite.
+    pub fn list_tasks(&self, limit: i64) -> Result<Vec<(Uuid, String, String)>, CoreError> {
+        let mut stmt = self.db.prepare(
+            "SELECT id, objective, state FROM tasks ORDER BY created_at DESC, rowid DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?;
+        let mut tasks = Vec::new();
+        for row in rows {
+            let (id, objective, state) = row?;
+            tasks.push((Uuid::parse_str(&id).unwrap_or_default(), objective, state));
+        }
+        Ok(tasks)
+    }
+
     /// Quantidade de eventos de auditoria registrados.
     ///
     /// # Errors
@@ -533,7 +654,7 @@ mod tests {
     #[test]
     fn migracoes_aplicam_e_sao_idempotentes() {
         let core = AgentCore::open_in_memory().unwrap();
-        assert_eq!(core.schema_version().unwrap(), 1);
+        assert_eq!(core.schema_version().unwrap(), 2);
     }
 
     #[test]

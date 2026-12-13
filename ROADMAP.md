@@ -12,7 +12,8 @@ funcionalidade real, testes e documentação — detalhes e critérios em
       novas ferramentas na sequência
 - [ ] **Fase 3 — Desktop nativo** (em andamento): `files.list`, `files.read_text`, `files.write_text` com backup e `system.info`, com escopo e risco testados
 - [ ] **Fase 4 — Segurança** (em andamento): cofre do SO, auditoria, Kill Switch, revogação e anti-injection; sandbox de plugins na Fase 10
-- [ ] **Fase 5 — Assistente**: chat, voz, histórico, tarefas e rotinas
+- [ ] **Fase 5 — Assistente** (em andamento): chat contínuo, voz por botão
+      (falar/ouvir), rotinas, tarefas e notificações do sistema
 - [ ] **Fase 6 — Smart home local**: Home Assistant, dispositivos, gateway
 - [ ] **Fase 7 — Controle remoto** seguro da residência
 - [ ] **Fase 8 — Interoperabilidade**: MCP, AG-UI, Muse, OpenBot, Dots
