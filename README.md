@@ -102,8 +102,16 @@ Todas as 23 telas individuais estão em
 Em **Configurações → Provedores de IA** você pode guardar **várias chaves**,
 de provedores diferentes, e escolher qual está ativa. Todos usam a API
 compatível com OpenAI (*chat completions*). Cada chave fica somente no
-**cofre do aparelho** — nunca no banco, nunca compartilhada. Cole a chave
-só dentro do aplicativo; nunca envie em chat ou print.
+aparelho — nunca no banco, nunca compartilhada. Cole a chave só dentro
+do aplicativo; nunca envie em chat ou print.
+
+**Onde a chave fica (por plataforma, sem fingimento):** o aplicativo
+tenta o cofre do sistema operacional e confirma com leitura de volta;
+onde ele não persiste (Android), guarda a chave **cifrada**
+(ChaCha20-Poly1305) no armazenamento privado do aplicativo (sandbox do
+Android), com arquivo restrito ao app. Não é o Android Keystore: quem
+tiver acesso root ao aparelho desbloqueado pode extrair segredos — por
+isso, revogue chaves que vazarem e prefira chaves com limite de uso.
 
 **Jeito mais fácil:** cole a chave no campo em destaque **"Cole sua chave
 de API"** — o aplicativo **reconhece o provedor pelo formato** (Gemini
@@ -139,7 +147,7 @@ direto para o site oficial):
 ```bash
 npm ci
 npm run build:desktop        # frontend
-bash scripts/validate.sh     # fmt, clippy, 50 testes, typecheck e build
+bash scripts/validate.sh     # fmt, clippy, testes, typecheck e build
 ```
 
 Detalhes em [`docs/development/setup.md`](docs/development/setup.md),

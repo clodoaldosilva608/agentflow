@@ -1,10 +1,13 @@
-//! Casca desktop do AGENTFLOW (Tauri 2).
+//! Casca desktop/mobile do AGENTFLOW (Tauri 2).
 //!
-//! A interface só acessa o núcleo por comandos explícitos. A chave do
-//! provedor de IA vive no cofre do sistema operacional (keyring): ela nunca
-//! é gravada no banco, em arquivo ou em log, e nunca volta para a interface.
+//! A interface só acessa o núcleo por comandos explícitos. Segredos
+//! (chaves de IA, token do Home Assistant) nunca vão para o banco, log
+//! ou interface: tenta-se o cofre do sistema operacional com leitura
+//! de volta e, onde ele não persiste (Android), usa-se o armazenamento
+//! cifrado privado do app (`agentflow-secret-store`).
 
-use std::sync::Mutex;
+use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
 
 use agentflow_agent_core::AgentCore;
 use agentflow_ai_provider::{
@@ -55,25 +58,71 @@ fn with_core<T>(
     action(core, planner)
 }
 
-fn keyring_entry(user: &str) -> Result<keyring::Entry, String> {
+/// Diretório privado de segredos (app_data_dir/secrets), definido no
+/// setup. `OnceLock` porque os comandos Tauri não carregam o caminho.
+static SECRETS_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+fn file_store() -> Option<agentflow_secret_store::FileSecretStore> {
+    SECRETS_DIR
+        .get()
+        .map(|dir| agentflow_secret_store::FileSecretStore::new(dir.clone()))
+}
+
+fn keyring_get(user: &str) -> Option<String> {
     keyring::Entry::new(KEYRING_SERVICE, user)
-        .map_err(|e| format!("cofre do sistema indisponível: {e}"))
+        .ok()?
+        .get_password()
+        .ok()
+        .filter(|value| !value.is_empty())
+}
+
+/// Guarda um segredo com verificação: primeiro o cofre do SO (só vale
+/// se a leitura de volta for igual — no Android o keyring não persiste
+/// e era isso que deixava o perfil "sem chave"); se não persistir,
+/// arquivo cifrado privado do app, também com leitura de volta. Erro
+/// claro se nenhum dos dois guardar: nunca "salvo sem chave" silencioso.
+fn set_secret(user: &str, value: &str) -> Result<(), String> {
+    if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, user) {
+        if entry.set_password(value).is_ok() && entry.get_password().ok().as_deref() == Some(value)
+        {
+            return Ok(());
+        }
+    }
+    let store = file_store()
+        .ok_or_else(|| "armazenamento de segredos indisponível neste aparelho".to_owned())?;
+    store
+        .set_secret(user, value)
+        .map_err(|e| format!("não foi possível guardar o segredo no aparelho: {e}"))
+}
+
+/// Lê um segredo: arquivo cifrado do app primeiro (caminho verificado
+/// ao salvar), depois o cofre do SO (migração de instalações antigas).
+fn get_secret(user: &str) -> Option<String> {
+    if let Some(store) = file_store() {
+        if let Ok(Some(value)) = store.get_secret(user) {
+            if !value.is_empty() {
+                return Some(value);
+            }
+        }
+    }
+    keyring_get(user)
+}
+
+fn delete_secret(user: &str) {
+    if let Some(store) = file_store() {
+        let _ = store.delete_secret(user);
+    }
+    if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, user) {
+        let _ = entry.delete_credential();
+    }
 }
 
 fn key_for_profile(id: &str) -> Option<String> {
-    keyring::Entry::new(KEYRING_SERVICE, &format!("ai-provider-key-{id}"))
-        .ok()?
-        .get_password()
-        .ok()
-        .filter(|key| !key.is_empty())
+    get_secret(&format!("ai-provider-key-{id}"))
 }
 
 fn legacy_key() -> Option<String> {
-    keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER)
-        .ok()?
-        .get_password()
-        .ok()
-        .filter(|key| !key.is_empty())
+    get_secret(KEYRING_USER)
 }
 
 fn save_profiles(core: &AgentCore, profiles: &ProviderProfiles) -> Result<(), String> {
@@ -114,13 +163,10 @@ fn load_profiles(core: &AgentCore) -> Result<ProviderProfiles, String> {
         legacy_model.unwrap_or(default.model),
     );
     if let Some(key) = legacy {
-        // Move a chave no cofre; só apaga a antiga depois de guardar a nova.
-        keyring_entry(&format!("ai-provider-key-{id}"))?
-            .set_password(&key)
-            .map_err(|e| format!("não foi possível migrar a chave no cofre: {e}"))?;
-        if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER) {
-            let _ = entry.delete_credential();
-        }
+        // Move a chave; só apaga a antiga depois de guardar a nova
+        // com leitura de volta verificada.
+        set_secret(&format!("ai-provider-key-{id}"), &key)?;
+        delete_secret(KEYRING_USER);
     }
     save_profiles(core, &profiles)?;
     Ok(profiles)
@@ -226,9 +272,7 @@ fn save_provider_config(
         let id = profile.id.clone();
         profiles.upsert(profile);
         if let Some(key) = api_key.filter(|key| !key.trim().is_empty()) {
-            keyring_entry(&format!("ai-provider-key-{id}"))?
-                .set_password(key.trim())
-                .map_err(|e| format!("não foi possível guardar a chave no cofre: {e}"))?;
+            set_secret(&format!("ai-provider-key-{id}"), key.trim())?;
         }
         save_profiles(core, &profiles)?;
         Ok(ProviderConfigView {
@@ -300,9 +344,7 @@ fn save_provider_profile(
             profiles.set_active(&profile_id);
         }
         if let Some(key) = api_key.filter(|key| !key.trim().is_empty()) {
-            keyring_entry(&format!("ai-provider-key-{profile_id}"))?
-                .set_password(key.trim())
-                .map_err(|e| format!("não foi possível guardar a chave no cofre: {e}"))?;
+            set_secret(&format!("ai-provider-key-{profile_id}"), key.trim())?;
         }
         save_profiles(core, &profiles)?;
         Ok(profile_views(&profiles))
@@ -320,9 +362,7 @@ fn delete_provider_profile(
         if profiles.remove(&id).is_none() {
             return Err("perfil de provedor não encontrado".to_owned());
         }
-        if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, &format!("ai-provider-key-{id}")) {
-            let _ = entry.delete_credential();
-        }
+        delete_secret(&format!("ai-provider-key-{id}"));
         save_profiles(core, &profiles)?;
         Ok(profile_views(&profiles))
     })
@@ -668,10 +708,7 @@ fn home_client(core: &AgentCore) -> Result<agentflow_smart_home::HomeAssistantCl
         .get_setting("home.base_url")
         .map_err(|e| e.to_string())?
         .unwrap_or_else(|| agentflow_smart_home::HomeConfig::default().base_url);
-    let token = keyring::Entry::new(KEYRING_SERVICE, KEYRING_HOME_USER)
-        .ok()
-        .and_then(|entry| entry.get_password().ok())
-        .filter(|token| !token.is_empty())
+    let token = get_secret(KEYRING_HOME_USER)
         .ok_or_else(|| "token do Home Assistant não configurado".to_owned())?;
     Ok(agentflow_smart_home::HomeAssistantClient::new(
         agentflow_smart_home::HomeConfig { base_url },
@@ -699,18 +736,14 @@ fn get_home_config(state: State<'_, SharedState>) -> Result<HomeConfigView, Stri
             .and_then(|client| client.ping().map_err(|e| e.to_string()))
             .ok();
         Ok(HomeConfigView {
-            has_token: version.is_some()
-                || keyring::Entry::new(KEYRING_SERVICE, KEYRING_HOME_USER)
-                    .ok()
-                    .and_then(|entry| entry.get_password().ok())
-                    .is_some_and(|token| !token.is_empty()),
+            has_token: get_secret(KEYRING_HOME_USER).is_some(),
             base_url,
             version,
         })
     })
 }
 
-/// Salva URL do Home Assistant e token (no cofre do sistema).
+/// Salva URL do Home Assistant e token (segredo verificado no aparelho).
 #[tauri::command]
 fn save_home_config(
     state: State<'_, SharedState>,
@@ -718,10 +751,8 @@ fn save_home_config(
     token: Option<String>,
 ) -> Result<HomeConfigView, String> {
     if let Some(token) = token.filter(|token| !token.trim().is_empty()) {
-        keyring::Entry::new(KEYRING_SERVICE, KEYRING_HOME_USER)
-            .map_err(|e| format!("cofre do sistema indisponível: {e}"))?
-            .set_password(token.trim())
-            .map_err(|e| format!("não foi possível guardar o token no cofre: {e}"))?;
+        // Erro claro se não guardar/verificar: nunca salvar "sem token".
+        set_secret(KEYRING_HOME_USER, token.trim())?;
     }
     with_core(&state, |core, planner| {
         core.set_setting("home.base_url", base_url.trim())
@@ -731,7 +762,7 @@ fn save_home_config(
         }
         Ok(HomeConfigView {
             base_url: base_url.trim().to_owned(),
-            has_token: true,
+            has_token: get_secret(KEYRING_HOME_USER).is_some(),
             version: home_client(core)
                 .and_then(|client| client.ping().map_err(|e| e.to_string()))
                 .ok(),
@@ -1010,7 +1041,11 @@ pub fn run() {
             // Banco local no diretório de dados do aplicativo. Se a abertura
             // falhar, o app abre mesmo assim e a tela mostra o núcleo como
             // indisponível — nunca finge estar pronto.
-            let core = app.path().app_data_dir().ok().and_then(|dir| {
+            let data_dir = app.path().app_data_dir().ok();
+            if let Some(dir) = &data_dir {
+                let _ = SECRETS_DIR.set(dir.join("secrets"));
+            }
+            let core = data_dir.and_then(|dir| {
                 std::fs::create_dir_all(&dir).ok()?;
                 AgentCore::open(&dir.join("agentflow.sqlite")).ok()
             });

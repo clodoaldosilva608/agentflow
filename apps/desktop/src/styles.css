@@ -291,10 +291,11 @@ p { line-height: 1.5; }
 
 /* ---------- Voz (escuro, globo em gel) ---------- */
 .shell-voice { background: #101012; }
-.shell-voice .content { max-width: 760px; }
+.shell-voice .content { max-width: 760px; overflow: visible; }
 .voice-screen {
   flex: 1; display: flex; flex-direction: column; align-items: center;
-  gap: 20px; color: #f5f5f7; text-align: center; padding: 8px 0 20px;
+  gap: 18px; color: #f5f5f7; text-align: center; padding: 8px 0 28px;
+  min-height: calc(100dvh - 170px); justify-content: flex-start;
 }
 .voice-head {
   width: 100%; display: flex; align-items: center; justify-content: center;
@@ -311,8 +312,9 @@ p { line-height: 1.5; }
   background: #2c2c2e; color: #f5f5f7; font-size: 1rem;
 }
 .orb-wrap {
-  position: relative; width: min(62vw, 300px); aspect-ratio: 1;
-  margin-top: 26px; display: grid; place-items: center;
+  --level: 0;
+  position: relative; width: min(68vw, 320px); aspect-ratio: 1;
+  margin-top: 34px; display: grid; place-items: center; flex: none;
 }
 .orb-wrap::before, .orb-wrap::after {
   content: ""; position: absolute; border-radius: 50%;
@@ -340,9 +342,23 @@ p { line-height: 1.5; }
   background:
     radial-gradient(circle at 38% 34%, rgb(255 255 255 / 55%) 0 12%, transparent 42%),
     radial-gradient(circle at 64% 66%, rgb(147 197 253 / 45%) 0 18%, transparent 52%);
-  backdrop-filter: blur(2px);
 }
 .orb-live .orb { animation: orb-float 1.6s ease-in-out infinite, orb-glow 1.6s ease-in-out infinite; }
+.orb-speaking .orb { animation: orb-float 0.9s ease-in-out infinite, orb-glow 0.9s ease-in-out infinite; }
+/* Nível real do microfone (RMS via Web Audio) move e acende o globo. */
+.orb-meter .orb {
+  animation: none;
+  transform: scale(calc(1 + var(--level) * 0.16));
+  filter: brightness(calc(1 + var(--level) * 0.12)) saturate(calc(1 + var(--level) * 0.25));
+  box-shadow:
+    inset -22px -28px 48px rgb(30 64 175 / 45%),
+    inset 16px 20px 36px rgb(255 255 255 / 65%),
+    0 0 calc(40px + var(--level) * 54px) rgb(56 132 246 / calc(40% + var(--level) * 35%));
+  transition: transform 60ms linear, filter 60ms linear;
+}
+.orb-meter::before { transform: scale(calc(1 + var(--level) * 0.1)); opacity: calc(0.55 + var(--level) * 0.45); }
+.orb-meter::after { transform: scale(calc(1 + var(--level) * 0.16)); opacity: calc(0.4 + var(--level) * 0.6); }
+.voice-stop { width: 22px; height: 22px; border-radius: 5px; background: currentColor; }
 @keyframes orb-float { 50% { transform: translateY(-9px) scale(1.02); } }
 @keyframes orb-glow { 50% { box-shadow: inset -22px -28px 48px rgb(30 64 175 / 45%), inset 16px 20px 36px rgb(255 255 255 / 65%), 0 0 96px rgb(56 132 246 / 75%); } }
 .voice-bars { display: flex; gap: 5px; align-items: center; height: 26px; }
