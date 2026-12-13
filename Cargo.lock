@@ -20,7 +20,7 @@ dependencies = [
 
 [[package]]
 name = "agentflow-agent-core"
-version = "0.9.5"
+version = "0.9.6"
 dependencies = [
  "agentflow-shared-contracts",
  "chrono",
@@ -32,7 +32,7 @@ dependencies = [
 
 [[package]]
 name = "agentflow-ai-provider"
-version = "0.9.5"
+version = "0.9.6"
 dependencies = [
  "serde",
  "serde_json",
@@ -42,7 +42,7 @@ dependencies = [
 
 [[package]]
 name = "agentflow-gateway"
-version = "0.9.5"
+version = "0.9.6"
 dependencies = [
  "chrono",
  "ed25519-dalek",
@@ -56,7 +56,7 @@ dependencies = [
 
 [[package]]
 name = "agentflow-interop"
-version = "0.9.5"
+version = "0.9.6"
 dependencies = [
  "agentflow-shared-contracts",
  "serde",
@@ -67,7 +67,7 @@ dependencies = [
 
 [[package]]
 name = "agentflow-planner"
-version = "0.9.5"
+version = "0.9.6"
 dependencies = [
  "agentflow-agent-core",
  "agentflow-ai-provider",
@@ -85,7 +85,7 @@ dependencies = [
 
 [[package]]
 name = "agentflow-plugins"
-version = "0.9.5"
+version = "0.9.6"
 dependencies = [
  "serde",
  "serde_json",
@@ -95,7 +95,7 @@ dependencies = [
 
 [[package]]
 name = "agentflow-policy-engine"
-version = "0.9.5"
+version = "0.9.6"
 dependencies = [
  "agentflow-shared-contracts",
  "chrono",
@@ -105,7 +105,7 @@ dependencies = [
 
 [[package]]
 name = "agentflow-secret-store"
-version = "0.9.5"
+version = "0.9.6"
 dependencies = [
  "chacha20poly1305",
  "rand_core",
@@ -114,7 +114,7 @@ dependencies = [
 
 [[package]]
 name = "agentflow-shared-contracts"
-version = "0.9.5"
+version = "0.9.6"
 dependencies = [
  "chrono",
  "serde",
@@ -124,7 +124,7 @@ dependencies = [
 
 [[package]]
 name = "agentflow-smart-home"
-version = "0.9.5"
+version = "0.9.6"
 dependencies = [
  "agentflow-shared-contracts",
  "serde",
@@ -135,7 +135,7 @@ dependencies = [
 
 [[package]]
 name = "agentflow-tool-registry"
-version = "0.9.5"
+version = "0.9.6"
 dependencies = [
  "agentflow-shared-contracts",
  "serde_json",
@@ -144,7 +144,7 @@ dependencies = [
 
 [[package]]
 name = "agentflow-tool-runtime"
-version = "0.9.5"
+version = "0.9.6"
 dependencies = [
  "agentflow-shared-contracts",
  "serde",

@@ -436,6 +436,47 @@ impl ProviderProfiles {
         true
     }
 
+    /// Perfil a reutilizar ao colar uma chave deste provedor: o ativo
+    /// daquele provedor, senão o primeiro dele. Evita duplicar perfis a
+    /// cada colagem (o perfil antigo "sem chave" era o que a tela
+    /// mostrava, e o usuário concluía que a chave não salvou).
+    #[must_use]
+    pub fn reusable_for(&self, provider: &str) -> Option<&ProviderProfile> {
+        self.profiles
+            .iter()
+            .find(|p| p.provider == provider && p.active)
+            .or_else(|| self.profiles.iter().find(|p| p.provider == provider))
+    }
+
+    /// Remove duplicados SEM chave do mesmo provedor, exceto `keep_id`.
+    /// `has_key` informa quais perfis têm chave guardada — perfil com
+    /// chave nunca é removido aqui. Devolve os ids removidos.
+    pub fn remove_keyless_duplicates(
+        &mut self,
+        provider: &str,
+        keep_id: &str,
+        has_key: impl Fn(&str) -> bool,
+    ) -> Vec<String> {
+        let mut removed = Vec::new();
+        self.profiles.retain(|p| {
+            let drop_it = p.provider == provider && p.id != keep_id && !has_key(&p.id);
+            if drop_it {
+                removed.push(p.id.clone());
+            }
+            !drop_it
+        });
+        // Se o ativo foi removido (não deveria: keep_id é o salvo/testado),
+        // garante um ativo.
+        if !self.profiles.is_empty() && !self.profiles.iter().any(|p| p.active) {
+            if let Some(keep) = self.profiles.iter_mut().find(|p| p.id == keep_id) {
+                keep.active = true;
+            } else if let Some(first) = self.profiles.first_mut() {
+                first.active = true;
+            }
+        }
+        removed
+    }
+
     /// Remove um perfil; se era o ativo, o primeiro restante assume.
     /// Devolve o perfil removido, se existia.
     pub fn remove(&mut self, id: &str) -> Option<ProviderProfile> {
@@ -811,6 +852,28 @@ mod tests {
         assert!(profiles.remove("a").is_some());
         assert!(profiles.active().is_none());
         assert!(profiles.remove("a").is_none());
+    }
+
+    #[test]
+    fn reutilizar_perfil_do_provedor_e_limpar_duplicados_sem_chave() {
+        let mut profiles = ProviderProfiles::default();
+        profiles.upsert(profile("g1", "gemini")); // nasce ativo, sem chave
+        profiles.upsert(profile("g2", "gemini"));
+        profiles.upsert(profile("o1", "openai"));
+        // Reutiliza o ativo do provedor; provedor novo não reutiliza.
+        assert_eq!(profiles.reusable_for("gemini").unwrap().id, "g1");
+        assert_eq!(profiles.reusable_for("openai").unwrap().id, "o1");
+        assert!(profiles.reusable_for("groq").is_none());
+        // Sem ativo daquele provedor, reutiliza o primeiro dele.
+        profiles.set_active("o1");
+        assert_eq!(profiles.reusable_for("gemini").unwrap().id, "g1");
+        // Limpeza: só duplicados sem chave do mesmo provedor; com chave fica.
+        let removed = profiles.remove_keyless_duplicates("gemini", "g1", |id| id == "g2");
+        assert_eq!(removed.len(), 0);
+        let removed = profiles.remove_keyless_duplicates("gemini", "g1", |_| false);
+        assert_eq!(removed, vec!["g2".to_owned()]);
+        assert_eq!(profiles.profiles.len(), 2);
+        assert_eq!(profiles.active().unwrap().id, "o1");
     }
 
     #[test]

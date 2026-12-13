@@ -76,23 +76,60 @@ fn keyring_get(user: &str) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-/// Guarda um segredo com verificação: primeiro o cofre do SO (só vale
-/// se a leitura de volta for igual — no Android o keyring não persiste
-/// e era isso que deixava o perfil "sem chave"); se não persistir,
-/// arquivo cifrado privado do app, também com leitura de volta. Erro
-/// claro se nenhum dos dois guardar: nunca "salvo sem chave" silencioso.
-fn set_secret(user: &str, value: &str) -> Result<(), String> {
-    if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, user) {
-        if entry.set_password(value).is_ok() && entry.get_password().ok().as_deref() == Some(value)
-        {
-            return Ok(());
+/// Onde o segredo foi guardado de fato (para diagnóstico honesto na
+/// tela, sem expor caminho nem valor).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SecretMethod {
+    OsKeyring,
+    EncryptedFile,
+}
+
+impl SecretMethod {
+    fn label(self) -> &'static str {
+        match self {
+            Self::OsKeyring => "cofre do sistema operacional",
+            Self::EncryptedFile => "arquivo cifrado privado do app",
+        }
+    }
+}
+
+static LAST_SECRET_METHOD: Mutex<Option<SecretMethod>> = Mutex::new(None);
+
+fn note_secret_method(method: SecretMethod) {
+    if let Ok(mut guard) = LAST_SECRET_METHOD.lock() {
+        *guard = Some(method);
+    }
+}
+
+/// Guarda um segredo com verificação e devolve onde ele ficou.
+/// Desktop: primeiro o cofre do SO (só vale se a leitura de volta for
+/// igual). Mobile (Android/iOS): direto o arquivo cifrado privado do
+/// app — o backend do keyring não persiste no Android e era isso que
+/// deixava o perfil "sem chave". Erro claro se nada guardar: nunca
+/// "salvo sem chave" silencioso.
+fn set_secret(user: &str, value: &str) -> Result<SecretMethod, String> {
+    #[cfg(not(mobile))]
+    {
+        if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, user) {
+            if entry.set_password(value).is_ok()
+                && entry.get_password().ok().as_deref() == Some(value)
+            {
+                note_secret_method(SecretMethod::OsKeyring);
+                return Ok(SecretMethod::OsKeyring);
+            }
         }
     }
     let store = file_store()
         .ok_or_else(|| "armazenamento de segredos indisponível neste aparelho".to_owned())?;
     store
         .set_secret(user, value)
-        .map_err(|e| format!("não foi possível guardar o segredo no aparelho: {e}"))
+        .map_err(|e| format!("não foi possível guardar o segredo no aparelho: {e}"))?;
+    // Leitura de volta pela mesma via que o app usa depois.
+    if store.get_secret(user).ok().flatten().as_deref() != Some(value) {
+        return Err("o segredo foi gravado mas não pôde ser relido neste aparelho".to_owned());
+    }
+    note_secret_method(SecretMethod::EncryptedFile);
+    Ok(SecretMethod::EncryptedFile)
 }
 
 /// Lê um segredo: arquivo cifrado do app primeiro (caminho verificado
@@ -200,6 +237,59 @@ fn profile_views(profiles: &ProviderProfiles) -> Vec<ProviderProfileView> {
         .collect()
 }
 
+/// Retorno inequívoco do salvamento: a lista e QUAL perfil foi salvo
+/// (a UI não adivinha pela posição — era parte do bug "não salvou").
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SaveProviderResult {
+    profiles: Vec<ProviderProfileView>,
+    saved_id: String,
+    storage: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CleanupResult {
+    profiles: Vec<ProviderProfileView>,
+    removed: usize,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SecretStorageStatus {
+    method: String,
+    verified: bool,
+    detail: String,
+}
+
+/// Diagnóstico do armazenamento de segredos: grava, relê e apaga um
+/// segredo de sonda e diz onde ele ficou. Sem expor valor nem caminho.
+#[tauri::command]
+fn secret_storage_status() -> SecretStorageStatus {
+    let probe_user = "agentflow-storage-probe";
+    let probe_value = "sonda-agentflow";
+    match set_secret(probe_user, probe_value) {
+        Ok(method) => {
+            let verified = get_secret(probe_user).as_deref() == Some(probe_value);
+            delete_secret(probe_user);
+            SecretStorageStatus {
+                method: method.label().to_owned(),
+                verified,
+                detail: if verified {
+                    "gravação e leitura de volta verificadas".to_owned()
+                } else {
+                    "gravou mas a leitura de volta falhou".to_owned()
+                },
+            }
+        }
+        Err(error) => SecretStorageStatus {
+            method: "indisponível".to_owned(),
+            verified: false,
+            detail: error,
+        },
+    }
+}
+
 /// Estado real da fundação: versão, fase e schema do banco local aplicado.
 #[tauri::command]
 fn foundation_status(state: State<'_, SharedState>) -> Result<FoundationStatus, String> {
@@ -293,8 +383,9 @@ fn list_provider_profiles(
     })
 }
 
-/// Cria ou edita um perfil. Chave vazia/ausente mantém a já guardada no
-/// cofre; chave informada substitui. A chave nunca volta à interface.
+/// Cria ou edita um perfil. Chave vazia/ausente mantém a já guardada;
+/// chave informada substitui e SÓ declara sucesso depois de reler o
+/// segredo guardado para este perfil. Devolve a lista + `savedId`.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)] // comando Tauri: campos do formulário
 fn save_provider_profile(
@@ -306,48 +397,108 @@ fn save_provider_profile(
     model: String,
     api_key: Option<String>,
     activate: Option<bool>,
-) -> Result<Vec<ProviderProfileView>, String> {
+) -> Result<SaveProviderResult, String> {
     if base_url.trim().is_empty() || model.trim().is_empty() {
         return Err("informe a URL base e o modelo do provedor".to_owned());
     }
     with_core(&state, |core, _planner| {
         let mut profiles = load_profiles(core)?;
+        // Provedor efetivo: formato reconhecido manda quando o
+        // formulário veio como personalizado/vazio.
+        let provider = {
+            let chosen = provider.trim().to_owned();
+            if chosen.is_empty() || chosen == "custom" {
+                api_key
+                    .as_deref()
+                    .and_then(detect_provider_from_key)
+                    .map_or(chosen, str::to_owned)
+            } else {
+                chosen
+            }
+        };
+        // Sem id: reutiliza o perfil existente do mesmo provedor
+        // (ativo primeiro) em vez de criar duplicado a cada colagem.
+        let existing = id
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+            .and_then(|wanted| profiles.profiles.iter().find(|p| p.id == wanted))
+            .or_else(|| {
+                if id.as_deref().is_some_and(|v| !v.trim().is_empty()) {
+                    None
+                } else {
+                    profiles.reusable_for(&provider)
+                }
+            })
+            .cloned();
+        let profile_id = existing
+            .as_ref()
+            .map(|p| p.id.clone())
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        // Guarda e VERIFICA a chave antes de mexer nos perfis: se não
+        // confirmar, erro claro e nada vira ativo nem "salvo sem chave".
+        let mut storage = LAST_SECRET_METHOD
+            .lock()
+            .ok()
+            .and_then(|guard| *guard)
+            .map_or("cofre do aparelho", SecretMethod::label)
+            .to_owned();
+        if let Some(key) = api_key.filter(|key| !key.trim().is_empty()) {
+            let key = key.trim();
+            let method = set_secret(&format!("ai-provider-key-{profile_id}"), key)?;
+            if key_for_profile(&profile_id).as_deref() != Some(key) {
+                return Err(
+                    "a chave foi enviada mas não pôde ser confirmada como guardada neste aparelho; nada foi ativado"
+                        .to_owned(),
+                );
+            }
+            storage = method.label().to_owned();
+        }
         let profile = ProviderProfile {
-            id: id
-                .filter(|value| !value.trim().is_empty())
-                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+            id: profile_id.clone(),
             name: if name.trim().is_empty() {
-                "Provedor".to_owned()
+                existing
+                    .as_ref()
+                    .map_or_else(|| "Provedor".to_owned(), |p| p.name.clone())
             } else {
                 name.trim().to_owned()
             },
-            // Formato reconhecido manda no provedor quando o formulário
-            // veio como personalizado/vazio (colar a chave configura tudo).
-            provider: {
-                let chosen = provider.trim().to_owned();
-                if chosen.is_empty() || chosen == "custom" {
-                    api_key
-                        .as_deref()
-                        .and_then(detect_provider_from_key)
-                        .map_or(chosen, str::to_owned)
-                } else {
-                    chosen
-                }
-            },
+            provider,
             base_url: base_url.trim().to_owned(),
             model: model.trim().to_owned(),
             active: false,
         };
-        let profile_id = profile.id.clone();
         profiles.upsert(profile);
         if activate.unwrap_or(false) {
             profiles.set_active(&profile_id);
         }
-        if let Some(key) = api_key.filter(|key| !key.trim().is_empty()) {
-            set_secret(&format!("ai-provider-key-{profile_id}"), key.trim())?;
-        }
         save_profiles(core, &profiles)?;
-        Ok(profile_views(&profiles))
+        Ok(SaveProviderResult {
+            profiles: profile_views(&profiles),
+            saved_id: profile_id,
+            storage,
+        })
+    })
+}
+
+/// Remove duplicados SEM chave do mesmo provedor (sobras de colagens
+/// anteriores), preservando `keep_id` e qualquer perfil com chave.
+#[tauri::command]
+fn cleanup_keyless_duplicates(
+    state: State<'_, SharedState>,
+    provider: String,
+    keep_id: String,
+) -> Result<CleanupResult, String> {
+    with_core(&state, |core, _planner| {
+        let mut profiles = load_profiles(core)?;
+        let removed = profiles
+            .remove_keyless_duplicates(&provider, &keep_id, |id| key_for_profile(id).is_some());
+        if !removed.is_empty() {
+            save_profiles(core, &profiles)?;
+        }
+        Ok(CleanupResult {
+            profiles: profile_views(&profiles),
+            removed: removed.len(),
+        })
     })
 }
 
@@ -1061,6 +1212,8 @@ pub fn run() {
             save_provider_config,
             list_provider_profiles,
             save_provider_profile,
+            cleanup_keyless_duplicates,
+            secret_storage_status,
             delete_provider_profile,
             set_active_provider,
             test_provider_profile,
