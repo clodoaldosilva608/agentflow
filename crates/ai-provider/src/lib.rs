@@ -67,6 +67,8 @@ pub enum ProviderError {
     Http { status: u16, body: String },
     #[error("resposta do provedor em formato inesperado: {0}")]
     InvalidResponse(String),
+    #[error("{0}")]
+    Unsupported(String),
 }
 
 /// Contrato mínimo de um provedor de IA.
@@ -507,6 +509,578 @@ fn parse_gemini_response(
         )));
     }
     Ok(ChatResponse { text, tool_calls })
+}
+
+// ---------- Voz: transcrição e síntese (Gemini nativo) ----------
+// O WebView Android do Tauri não oferece SpeechRecognition/
+// speechSynthesis confiáveis; por isso a voz é real de ponta a ponta:
+// o app grava o áudio, transcreve com o provedor ativo (Gemini, via
+// inlineData) e sintetiza a resposta (Gemini TTS). Provedor sem áudio
+// devolve Unsupported — a interface avisa, sem fingir.
+
+/// Modelo de síntese de voz do Gemini.
+pub const GEMINI_TTS_MODEL: &str = "gemini-2.5-flash-preview-tts";
+/// Teto do áudio gravado aceito para transcrição (bytes decodificados).
+pub const MAX_AUDIO_BYTES: usize = 15 * 1024 * 1024;
+/// Teto de caracteres falados por resposta (resumo curto, sem travar).
+pub const MAX_SPOKEN_CHARS: usize = 500;
+
+/// Áudio sintetizado pronto para tocar no app.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpeechAudio {
+    pub audio_base64: String,
+    pub mime_type: String,
+}
+
+/// Mimes de gravação aceitos. O app grava WAV (PCM) via Web Audio —
+/// formato que o Gemini aceita — e aparelhos que só oferecem
+/// `MediaRecorder` pode mandar webm/mp4/ogg, declarados como são.
+const AUDIO_MIMES: [&str; 10] = [
+    "audio/wav",
+    "audio/x-wav",
+    "audio/mpeg",
+    "audio/mp3",
+    "audio/aiff",
+    "audio/aac",
+    "audio/ogg",
+    "audio/flac",
+    "audio/webm",
+    "audio/mp4",
+];
+
+/// Normaliza e valida o mime do áudio gravado (remove parâmetros como
+/// `;codecs=opus`, que o Gemini não espera no `mimeType`).
+///
+/// # Errors
+/// Mime fora da lista de formatos de áudio aceitos.
+pub fn validate_audio_mime(raw: &str) -> Result<String, ProviderError> {
+    let mime = raw
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_lowercase();
+    if AUDIO_MIMES.contains(&mime.as_str()) {
+        Ok(mime)
+    } else {
+        Err(ProviderError::Unsupported(format!(
+            "formato de áudio não suportado para transcrição: {raw}"
+        )))
+    }
+}
+
+/// Valida mime e tamanho do áudio em base64 antes de enviar.
+///
+/// # Errors
+/// Mime inválido, base64 inválido ou áudio acima do teto.
+pub fn validate_audio(audio_base64: &str, mime: &str) -> Result<String, ProviderError> {
+    let mime = validate_audio_mime(mime)?;
+    let decoded = base64_decode(audio_base64).ok_or_else(|| {
+        ProviderError::InvalidResponse("áudio gravado inválido (base64)".to_owned())
+    })?;
+    if decoded.is_empty() {
+        return Err(ProviderError::InvalidResponse(
+            "gravação vazia; fale um pouco mais e tente de novo".to_owned(),
+        ));
+    }
+    if decoded.len() > MAX_AUDIO_BYTES {
+        return Err(ProviderError::Unsupported(
+            "gravação longa demais para transcrever; fale em frases mais curtas".to_owned(),
+        ));
+    }
+    Ok(mime)
+}
+
+/// Texto que será falado: no máximo [`MAX_SPOKEN_CHARS`] caracteres,
+/// cortando numa fronteira de frase/palavra quando possível.
+#[must_use]
+pub fn spoken_text(text: &str) -> String {
+    let clean = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if clean.chars().count() <= MAX_SPOKEN_CHARS {
+        return clean;
+    }
+    let mut cut = String::new();
+    for ch in clean.chars() {
+        if cut.chars().count() >= MAX_SPOKEN_CHARS {
+            break;
+        }
+        cut.push(ch);
+    }
+    if let Some(pos) = cut.rfind(['.', '!', '?']) {
+        cut.truncate(pos + 1);
+    } else if let Some(pos) = cut.rfind(' ') {
+        cut.truncate(pos);
+    }
+    cut.trim().to_owned()
+}
+
+fn transcribe_payload(mime: &str, audio_base64: &str) -> serde_json::Value {
+    serde_json::json!({
+        "contents": [{
+            "role": "user",
+            "parts": [
+                { "text": "Transcreva o áudio a seguir em português brasileiro, exatamente como foi falado, sem comentários, sem aspas e sem marcas de tempo. Se não houver fala compreensível, responda apenas: [sem fala]" },
+                { "inlineData": { "mimeType": mime, "data": audio_base64 } },
+            ],
+        }],
+        "generationConfig": { "temperature": 0.0, "maxOutputTokens": 1024 },
+    })
+}
+
+fn parse_transcription(body: &serde_json::Value) -> Result<String, ProviderError> {
+    let response = parse_gemini_response(body, &[])?;
+    let text = response.text.unwrap_or_default().trim().to_owned();
+    if text.is_empty() || text == "[sem fala]" {
+        return Err(ProviderError::InvalidResponse(
+            "não entendi a fala; aproxime o celular e tente de novo".to_owned(),
+        ));
+    }
+    Ok(text)
+}
+
+fn tts_payload(text: &str) -> serde_json::Value {
+    serde_json::json!({
+        "contents": [{
+            "role": "user",
+            "parts": [{ "text": format!("Diga em português brasileiro, com voz natural e ritmo calmo: {text}") }],
+        }],
+        "generationConfig": {
+            "responseModalities": ["AUDIO"],
+            "speechConfig": {
+                "voiceConfig": {
+                    "prebuiltVoiceConfig": { "voiceName": "Kore" }
+                }
+            }
+        },
+    })
+}
+
+fn parse_tts(body: &serde_json::Value) -> Result<SpeechAudio, ProviderError> {
+    let parts = body
+        .get("candidates")
+        .and_then(|candidates| candidates.get(0))
+        .and_then(|candidate| candidate.get("content"))
+        .and_then(|content| content.get("parts"))
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| {
+            ProviderError::InvalidResponse("resposta de voz do Gemini sem áudio".to_owned())
+        })?;
+    for part in parts {
+        if let Some(inline) = part.get("inlineData") {
+            let data = inline
+                .get("data")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default();
+            let mime = inline
+                .get("mimeType")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default();
+            if data.is_empty() {
+                continue;
+            }
+            // O Gemini TTS devolve PCM cru (audio/L16;codec=pcm;rate=24000):
+            // embrulha em WAV para o app tocar em qualquer aparelho.
+            if mime.to_lowercase().contains("l16") || mime.to_lowercase().contains("pcm") {
+                let rate = mime
+                    .split(';')
+                    .find_map(|part| part.trim().strip_prefix("rate="))
+                    .and_then(|value| value.parse::<u32>().ok())
+                    .unwrap_or(24_000);
+                let pcm = base64_decode(data).ok_or_else(|| {
+                    ProviderError::InvalidResponse("áudio de voz inválido (base64)".to_owned())
+                })?;
+                return Ok(SpeechAudio {
+                    audio_base64: base64_encode(&wav_wrap(&pcm, rate)),
+                    mime_type: "audio/wav".to_owned(),
+                });
+            }
+            return Ok(SpeechAudio {
+                audio_base64: data.to_owned(),
+                mime_type: mime.split(';').next().unwrap_or("audio/wav").to_owned(),
+            });
+        }
+    }
+    Err(ProviderError::InvalidResponse(
+        "o Gemini não devolveu áudio para esta resposta".to_owned(),
+    ))
+}
+
+/// WAV (PCM 16 bits, mono) em volta do áudio cru do TTS.
+fn wav_wrap(pcm: &[u8], sample_rate: u32) -> Vec<u8> {
+    let data_len = u32::try_from(pcm.len()).unwrap_or(u32::MAX);
+    let mut out = Vec::with_capacity(44 + pcm.len());
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + data_len).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16_u32.to_le_bytes());
+    out.extend_from_slice(&1_u16.to_le_bytes()); // PCM
+    out.extend_from_slice(&1_u16.to_le_bytes()); // mono
+    out.extend_from_slice(&sample_rate.to_le_bytes());
+    out.extend_from_slice(&(sample_rate * 2).to_le_bytes());
+    out.extend_from_slice(&2_u16.to_le_bytes());
+    out.extend_from_slice(&16_u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_len.to_le_bytes());
+    out.extend_from_slice(pcm);
+    out
+}
+
+const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+fn base64_encode(data: &[u8]) -> String {
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for chunk in data.chunks(3) {
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
+        out.push(BASE64[(b[0] >> 2) as usize] as char);
+        out.push(BASE64[(((b[0] & 3) << 4) | (b[1] >> 4)) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            BASE64[(((b[1] & 15) << 2) | (b[2] >> 6)) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            BASE64[(b[2] & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+fn base64_decode(raw: &str) -> Option<Vec<u8>> {
+    let mut values = Vec::with_capacity(raw.len());
+    for ch in raw.bytes() {
+        match ch {
+            b'A'..=b'Z' => values.push(ch - b'A'),
+            b'a'..=b'z' => values.push(ch - b'a' + 26),
+            b'0'..=b'9' => values.push(ch - b'0' + 52),
+            b'+' => values.push(62),
+            b'/' => values.push(63),
+            b'=' | b'\n' | b'\r' | b' ' => {}
+            _ => return None,
+        }
+    }
+    if values.len() % 4 == 1 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(values.len() / 4 * 3 + 3);
+    for chunk in values.chunks(4) {
+        let v = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+            *chunk.get(3).unwrap_or(&0),
+        ];
+        out.push((v[0] << 2) | (v[1] >> 4));
+        if chunk.len() > 2 {
+            out.push(((v[1] & 15) << 4) | (v[2] >> 2));
+        }
+        if chunk.len() > 3 {
+            out.push(((v[2] & 3) << 6) | v[3]);
+        }
+    }
+    Some(out)
+}
+
+impl OpenAiCompatibleProvider {
+    /// O provedor ativo sabe ouvir e falar? (Gemini nativo, sim.)
+    #[must_use]
+    pub fn supports_voice(&self) -> bool {
+        self.is_gemini()
+    }
+
+    fn gemini_generate(
+        &self,
+        model: &str,
+        payload: serde_json::Value,
+        timeout_secs: u64,
+    ) -> Result<serde_json::Value, ProviderError> {
+        let base = self.config.base_url.trim_end_matches('/');
+        let model = model.trim().strip_prefix("models/").unwrap_or(model.trim());
+        let url = format!("{base}/models/{model}:generateContent");
+        let request = ureq::post(&url)
+            .timeout(std::time::Duration::from_secs(timeout_secs))
+            .set("Content-Type", "application/json");
+        let request = self.authorize(request);
+        let response = match request.send_json(payload) {
+            Ok(response) => response,
+            Err(ureq::Error::Status(status, response)) => {
+                return Err(self.http_error(status, &response.into_string().unwrap_or_default()));
+            }
+            Err(ureq::Error::Transport(transport)) => {
+                return Err(ProviderError::Network(transport.to_string()));
+            }
+        };
+        response
+            .into_json()
+            .map_err(|e| ProviderError::InvalidResponse(e.to_string()))
+    }
+
+    /// Transcreve o áudio gravado no app (pt-BR) com o Gemini.
+    ///
+    /// # Errors
+    /// Provedor sem áudio, mime/tamanho inválidos, rede ou HTTP.
+    pub fn transcribe_audio(
+        &self,
+        audio_base64: &str,
+        mime: &str,
+    ) -> Result<String, ProviderError> {
+        if !self.is_gemini() {
+            return Err(ProviderError::Unsupported(
+                "o provedor ativo não transcreve áudio; ative um perfil Google Gemini para falar com o agente"
+                    .to_owned(),
+            ));
+        }
+        let mime = validate_audio(audio_base64, mime)?;
+        let body = self.gemini_generate(
+            &self.config.model.clone(),
+            transcribe_payload(&mime, audio_base64),
+            90,
+        )?;
+        parse_transcription(&body)
+    }
+
+    /// Sintetiza a resposta em voz (Gemini TTS), já em WAV tocável.
+    ///
+    /// # Errors
+    /// Provedor sem áudio, texto vazio, rede, HTTP (cota/modelo) ou
+    /// resposta sem áudio. Quem chama trata sem travar o chat.
+    pub fn synthesize_speech(&self, text: &str) -> Result<SpeechAudio, ProviderError> {
+        if !self.is_gemini() {
+            return Err(ProviderError::Unsupported(
+                "o provedor ativo não sintetiza voz; ative um perfil Google Gemini para ouvir as respostas"
+                    .to_owned(),
+            ));
+        }
+        let spoken = spoken_text(text);
+        if spoken.is_empty() {
+            return Err(ProviderError::InvalidResponse(
+                "nada para falar nesta resposta".to_owned(),
+            ));
+        }
+        let body = self.gemini_generate(GEMINI_TTS_MODEL, tts_payload(&spoken), 90)?;
+        parse_tts(&body)
+    }
+}
+
+// ---------- Busca web executada dentro do app ----------
+// Buscadores bloqueiam incorporação em iframe (frame-ancestors), então
+// a busca não é uma página embutida: o núcleo busca de verdade e a
+// interface mostra os resultados no painel de execução. Com Gemini,
+// usa o Google Search grounding (resposta + fontes); sem ele, a API
+// pública de respostas instantâneas do DuckDuckGo (resumo + links).
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WebSearchSource {
+    pub title: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebSearchResult {
+    pub query: String,
+    pub answer: Option<String>,
+    pub sources: Vec<WebSearchSource>,
+    /// Quem respondeu a busca (transparência na tela).
+    pub engine: String,
+}
+
+fn search_payload(query: &str) -> serde_json::Value {
+    serde_json::json!({
+        "contents": [{
+            "role": "user",
+            "parts": [{ "text": format!(
+                "Pesquise na web e responda em português brasileiro, de forma objetiva e com as informações mais atuais: {query}"
+            ) }],
+        }],
+        "tools": [{ "googleSearch": {} }],
+        "generationConfig": { "temperature": 0.2, "maxOutputTokens": 1024 },
+    })
+}
+
+fn parse_grounded_search(
+    query: &str,
+    body: &serde_json::Value,
+) -> Result<WebSearchResult, ProviderError> {
+    let candidate = body
+        .get("candidates")
+        .and_then(|candidates| candidates.get(0))
+        .ok_or_else(|| {
+            ProviderError::InvalidResponse("busca do Gemini sem candidates".to_owned())
+        })?;
+    let mut answer = String::new();
+    if let Some(parts) = candidate
+        .get("content")
+        .and_then(|content| content.get("parts"))
+        .and_then(serde_json::Value::as_array)
+    {
+        for part in parts {
+            if let Some(text) = part.get("text").and_then(serde_json::Value::as_str) {
+                answer.push_str(text);
+            }
+        }
+    }
+    let mut sources: Vec<WebSearchSource> = Vec::new();
+    if let Some(chunks) = candidate
+        .get("groundingMetadata")
+        .and_then(|metadata| metadata.get("groundingChunks"))
+        .and_then(serde_json::Value::as_array)
+    {
+        for chunk in chunks {
+            if let Some(web) = chunk.get("web") {
+                let url = web
+                    .get("uri")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                let title = web
+                    .get("title")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                if url.starts_with("http") && !sources.iter().any(|source| source.url == url) {
+                    sources.push(WebSearchSource {
+                        title: if title.is_empty() { url.clone() } else { title },
+                        url,
+                    });
+                }
+            }
+        }
+    }
+    if answer.trim().is_empty() && sources.is_empty() {
+        return Err(ProviderError::InvalidResponse(
+            "a busca não devolveu resposta nem fontes".to_owned(),
+        ));
+    }
+    Ok(WebSearchResult {
+        query: query.to_owned(),
+        answer: if answer.trim().is_empty() {
+            None
+        } else {
+            Some(answer.trim().to_owned())
+        },
+        sources,
+        engine: "Google Search via Gemini".to_owned(),
+    })
+}
+
+fn collect_topics(topics: &[serde_json::Value], sources: &mut Vec<WebSearchSource>) {
+    for topic in topics {
+        if let Some(nested) = topic.get("Topics").and_then(serde_json::Value::as_array) {
+            collect_topics(nested, sources);
+        }
+        let url = topic
+            .get("FirstURL")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+        let text = topic
+            .get("Text")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+        if url.starts_with("http") && !sources.iter().any(|source| source.url == url) {
+            sources.push(WebSearchSource {
+                title: text.chars().take(120).collect(),
+                url: url.to_owned(),
+            });
+        }
+    }
+}
+
+fn parse_duckduckgo(query: &str, body: &serde_json::Value) -> WebSearchResult {
+    let mut sources: Vec<WebSearchSource> = Vec::new();
+    let heading = body
+        .get("Heading")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    let abstract_url = body
+        .get("AbstractURL")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    if abstract_url.starts_with("http") {
+        sources.push(WebSearchSource {
+            title: if heading.is_empty() {
+                abstract_url.to_owned()
+            } else {
+                heading.to_owned()
+            },
+            url: abstract_url.to_owned(),
+        });
+    }
+    if let Some(topics) = body
+        .get("RelatedTopics")
+        .and_then(serde_json::Value::as_array)
+    {
+        collect_topics(topics, &mut sources);
+    }
+    sources.truncate(12);
+    let answer = body
+        .get("AbstractText")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned);
+    WebSearchResult {
+        query: query.to_owned(),
+        answer,
+        sources,
+        engine: "DuckDuckGo (respostas instantâneas)".to_owned(),
+    }
+}
+
+/// Busca pública sem chave (`DuckDuckGo` Instant Answer): resumo e links
+/// relacionados. Mais limitada que uma busca completa — a tela mostra
+/// a origem e oferece abrir a busca completa fora do app.
+///
+/// # Errors
+/// Rede ou resposta inválida.
+pub fn duckduckgo_search(query: &str) -> Result<WebSearchResult, ProviderError> {
+    duckduckgo_search_at("https://api.duckduckgo.com", query)
+}
+
+fn duckduckgo_search_at(base: &str, query: &str) -> Result<WebSearchResult, ProviderError> {
+    let encoded: String = query
+        .bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (byte as char).to_string()
+            }
+            _ => format!("%{byte:02X}"),
+        })
+        .collect();
+    let url = format!("{base}/?q={encoded}&format=json&no_html=1&skip_disambig=1");
+    let response = ureq::get(&url)
+        .timeout(std::time::Duration::from_secs(30))
+        .set("User-Agent", "AGENTFLOW/0.9 (open-source personal agent)")
+        .call()
+        .map_err(|e| ProviderError::Network(e.to_string()))?;
+    let body: serde_json::Value = response
+        .into_json()
+        .map_err(|e| ProviderError::InvalidResponse(e.to_string()))?;
+    Ok(parse_duckduckgo(query, &body))
+}
+
+impl OpenAiCompatibleProvider {
+    /// Busca web com fontes, executada pelo núcleo para o painel do
+    /// app. Gemini usa Google Search grounding; outro provedor cai
+    /// para a busca pública sem chave.
+    ///
+    /// # Errors
+    /// Rede, HTTP ou resposta inválida (quem chama pode oferecer a
+    /// busca completa fora do app).
+    pub fn web_search(&self, query: &str) -> Result<WebSearchResult, ProviderError> {
+        if self.is_gemini() {
+            let body =
+                self.gemini_generate(&self.config.model.clone(), search_payload(query), 90)?;
+            return parse_grounded_search(query, &body);
+        }
+        duckduckgo_search(query)
+    }
 }
 
 fn parse_chat_response(body: &serde_json::Value) -> Result<ChatResponse, ProviderError> {
@@ -1686,5 +2260,166 @@ mod tests {
             "{request}"
         );
         assert!(!request.contains("x-goog-api-key"), "{request}");
+    }
+
+    #[test]
+    fn voz_valida_mime_tamanho_e_limita_texto_falado() {
+        assert_eq!(
+            validate_audio_mime("audio/webm;codecs=opus").unwrap(),
+            "audio/webm"
+        );
+        assert_eq!(validate_audio_mime("AUDIO/WAV").unwrap(), "audio/wav");
+        assert!(validate_audio_mime("video/mp4").is_err());
+        assert!(validate_audio_mime("text/plain").is_err());
+        // Base64 válido e pequeno passa; vazio/inválido não.
+        assert!(validate_audio(&base64_encode(b"audio-ficticio"), "audio/wav").is_ok());
+        assert!(validate_audio("", "audio/wav").is_err());
+        assert!(validate_audio("!!!nao-base64!!!", "audio/wav").is_err());
+        // Ida e volta do base64 interno (sem dependência nova).
+        for sample in [&b""[..], b"a", b"ab", b"abc", b"ola mundo pt-BR"] {
+            assert_eq!(base64_decode(&base64_encode(sample)).unwrap(), sample);
+        }
+        // Texto falado tem teto e corta em fronteira de frase.
+        let long = "Frase um. ".repeat(100);
+        let spoken = spoken_text(&long);
+        assert!(spoken.chars().count() <= MAX_SPOKEN_CHARS);
+        assert!(spoken.ends_with('.'));
+        assert_eq!(spoken_text("  oi   mundo "), "oi mundo");
+    }
+
+    #[test]
+    fn gemini_transcreve_audio_gravado() {
+        let (base, handle) = capture_request(
+            "{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"abre meu navegador\"}]},\"finishReason\":\"STOP\"}]}",
+        );
+        let provider = OpenAiCompatibleProvider::new(
+            ProviderConfig {
+                base_url: format!("{base}/v1beta"),
+                model: GEMINI_DEFAULT_MODEL.to_owned(),
+                provider: "gemini".to_owned(),
+            },
+            "AQ.chave-ficticia".to_owned(),
+        );
+        assert!(provider.supports_voice());
+        let audio = base64_encode(b"RIFF-audio-ficticio");
+        let text = provider.transcribe_audio(&audio, "audio/wav").unwrap();
+        assert_eq!(text, "abre meu navegador");
+        let request = handle.join().unwrap();
+        assert!(
+            request.starts_with("POST /v1beta/models/gemini-3.5-flash-lite:generateContent"),
+            "{request}"
+        );
+        assert!(request.contains("inlineData"), "{request}");
+        assert!(request.contains("\"mimeType\":\"audio/wav\""), "{request}");
+        assert!(request.contains(&audio), "{request}");
+        assert!(
+            request.to_lowercase().contains("x-goog-api-key: "),
+            "{request}"
+        );
+        assert!(
+            !request.to_lowercase().contains("authorization"),
+            "{request}"
+        );
+    }
+
+    #[test]
+    fn gemini_tts_devolve_wav_tocavel() {
+        // PCM cru de 4 amostras, como o Gemini TTS devolve.
+        let pcm: Vec<u8> = vec![0, 0, 255, 127, 0, 128, 100, 0];
+        let body = serde_json::json!({
+            "candidates": [{ "content": { "parts": [{
+                "inlineData": {
+                    "mimeType": "audio/L16;codec=pcm;rate=24000",
+                    "data": base64_encode(&pcm),
+                }
+            }] } }]
+        })
+        .to_string();
+        // capture_request pede &'static str; vaza a string do teste.
+        let body: &'static str = Box::leak(body.into_boxed_str());
+        let (base, handle) = capture_request(body);
+        let provider = OpenAiCompatibleProvider::new(
+            ProviderConfig {
+                base_url: format!("{base}/v1beta"),
+                model: GEMINI_DEFAULT_MODEL.to_owned(),
+                provider: "gemini".to_owned(),
+            },
+            "AQ.chave-ficticia".to_owned(),
+        );
+        let speech = provider.synthesize_speech("Olá, Barão!").unwrap();
+        assert_eq!(speech.mime_type, "audio/wav");
+        let wav = base64_decode(&speech.audio_base64).unwrap();
+        assert_eq!(&wav[0..4], b"RIFF");
+        assert_eq!(&wav[8..12], b"WAVE");
+        assert_eq!(&wav[44..], pcm.as_slice());
+        let request = handle.join().unwrap();
+        assert!(
+            request.starts_with("POST /v1beta/models/gemini-2.5-flash-preview-tts:generateContent"),
+            "{request}"
+        );
+        assert!(request.contains("responseModalities"), "{request}");
+        assert!(request.contains("prebuiltVoiceConfig"), "{request}");
+    }
+
+    #[test]
+    fn provedor_sem_audio_avisa_sem_fingir() {
+        let provider = OpenAiCompatibleProvider::new(
+            ProviderConfig {
+                base_url: "https://api.openai.com/v1".to_owned(),
+                model: "gpt-4o-mini".to_owned(),
+                provider: "openai".to_owned(),
+            },
+            "sk-ficticia".to_owned(),
+        );
+        assert!(!provider.supports_voice());
+        let audio = base64_encode(b"audio");
+        let error = provider.transcribe_audio(&audio, "audio/wav").unwrap_err();
+        assert!(error.to_string().contains("não transcreve"), "{error}");
+        let error = provider.synthesize_speech("oi").unwrap_err();
+        assert!(error.to_string().contains("não sintetiza"), "{error}");
+    }
+
+    #[test]
+    fn busca_grounding_parseia_resposta_e_fontes() {
+        let body = serde_json::json!({
+            "candidates": [{
+                "content": { "parts": [{ "text": "O café está a R$ 32 o quilo." }] },
+                "groundingMetadata": { "groundingChunks": [
+                    { "web": { "uri": "https://exemplo.com/cafe", "title": "exemplo.com" } },
+                    { "web": { "uri": "https://exemplo.com/cafe", "title": "duplicado" } },
+                    { "web": { "uri": "https://outro.example/preco", "title": "outro.example" } }
+                ] }
+            }]
+        });
+        let result = parse_grounded_search("preço do café", &body).unwrap();
+        assert_eq!(
+            result.answer.as_deref(),
+            Some("O café está a R$ 32 o quilo.")
+        );
+        assert_eq!(result.sources.len(), 2);
+        assert_eq!(result.sources[0].url, "https://exemplo.com/cafe");
+        assert!(result.engine.contains("Gemini"));
+        assert!(search_payload("x")["tools"][0]
+            .get("googleSearch")
+            .is_some());
+    }
+
+    #[test]
+    fn busca_duckduckgo_parseia_resumo_e_links() {
+        let body = serde_json::json!({
+            "Heading": "Café",
+            "AbstractText": "Café é uma bebida produzida a partir dos grãos torrados.",
+            "AbstractURL": "https://pt.wikipedia.org/wiki/Caf%C3%A9",
+            "RelatedTopics": [
+                { "Text": "Cafeína - substância", "FirstURL": "https://pt.wikipedia.org/wiki/Cafe%C3%ADna" },
+                { "Name": "Grupo", "Topics": [
+                    { "Text": "Espresso", "FirstURL": "https://pt.wikipedia.org/wiki/Espresso" }
+                ] }
+            ]
+        });
+        let result = parse_duckduckgo("café", &body);
+        assert!(result.answer.unwrap().contains("bebida"));
+        assert_eq!(result.sources.len(), 3);
+        assert_eq!(result.sources[0].title, "Café");
     }
 }

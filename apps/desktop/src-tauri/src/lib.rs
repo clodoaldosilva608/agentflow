@@ -12,7 +12,7 @@ use std::sync::{Mutex, OnceLock};
 use agentflow_agent_core::AgentCore;
 use agentflow_ai_provider::{
     detect_provider_from_key, AiProvider, MockProvider, OpenAiCompatibleProvider, ProviderConfig,
-    ProviderProfile, ProviderProfiles,
+    ProviderProfile, ProviderProfiles, SpeechAudio, WebSearchResult,
 };
 use agentflow_planner::{ChatOutcome, ExecutionReport, PendingPlan, Planner};
 use serde::Serialize;
@@ -602,6 +602,11 @@ fn build_provider(core: &AgentCore, use_simulated: bool) -> Result<Box<dyn AiPro
     if use_simulated {
         return Ok(Box::new(MockProvider));
     }
+    Ok(Box::new(build_real_provider(core)?))
+}
+
+/// Provedor real do perfil ativo (chave lida do cofre só neste momento).
+fn build_real_provider(core: &AgentCore) -> Result<OpenAiCompatibleProvider, String> {
     let profiles = load_profiles(core)?;
     let profile = profiles.active().ok_or_else(|| {
         "nenhum provedor de IA configurado; adicione um perfil com a sua chave em Configurações ou use o simulado"
@@ -617,14 +622,14 @@ fn build_provider(core: &AgentCore, use_simulated: bool) -> Result<Box<dyn AiPro
             ))
         }
     };
-    Ok(Box::new(OpenAiCompatibleProvider::new(
+    Ok(OpenAiCompatibleProvider::new(
         ProviderConfig {
             base_url: profile.base_url.clone(),
             model: profile.model.clone(),
             provider: profile.provider.clone(),
         },
         key,
-    )))
+    ))
 }
 
 /// Aprova e executa a proposta pendente, com verificação e auditoria.
@@ -745,6 +750,97 @@ fn chat(
         planner
             .chat(core, provider.as_ref(), message.trim())
             .map_err(|e| e.to_string())
+    })
+}
+
+/// Transcreve o áudio gravado no app com o provedor ativo (Gemini).
+/// A chave nunca sai do cofre; o áudio vai direto ao provedor.
+#[tauri::command]
+fn transcribe_audio(
+    state: State<'_, SharedState>,
+    audio_base64: String,
+    mime_type: String,
+    use_simulated: bool,
+) -> Result<String, String> {
+    if use_simulated {
+        return Err(
+            "o provedor simulado não transcreve voz; ative um perfil Google Gemini com a sua chave para falar com o agente"
+                .to_owned(),
+        );
+    }
+    with_core(&state, |core, _planner| {
+        if core.kill_switch_on().map_err(|e| e.to_string())? {
+            return Err("Kill Switch ligado: voz bloqueada".to_owned());
+        }
+        let provider = build_real_provider(core)?;
+        provider
+            .transcribe_audio(&audio_base64, &mime_type)
+            .map_err(|e| e.to_string())
+    })
+}
+
+/// Sintetiza a resposta em voz com o provedor ativo (Gemini TTS).
+/// Falha aqui não trava o chat: a interface mostra o texto e avisa.
+#[tauri::command]
+fn synthesize_speech(
+    state: State<'_, SharedState>,
+    text: String,
+    use_simulated: bool,
+) -> Result<SpeechAudio, String> {
+    if use_simulated {
+        return Err(
+            "o provedor simulado não fala; ative um perfil Google Gemini para ouvir as respostas"
+                .to_owned(),
+        );
+    }
+    with_core(&state, |core, _planner| {
+        let provider = build_real_provider(core)?;
+        provider.synthesize_speech(&text).map_err(|e| e.to_string())
+    })
+}
+
+/// Reserva do mini navegador: abre o destino no navegador do aparelho
+/// (ex.: quando o site bloqueia incorporação). Só https/http validado.
+#[tauri::command]
+fn open_external(app: tauri::AppHandle, url: String) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let target = agentflow_tool_runtime::system_target(
+        agentflow_tool_runtime::SYSTEM_OPEN_URL_ID,
+        &serde_json::json!({ "url": url }),
+    )
+    .map_err(|e| e.to_string())?;
+    app.opener()
+        .open_url(&target, None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
+/// Busca web executada pelo núcleo para o painel do app (buscadores
+/// bloqueiam iframe): Gemini com Google Search grounding, ou a busca
+/// pública sem chave quando o provedor não é Gemini / simulado.
+#[tauri::command]
+fn web_search(
+    state: State<'_, SharedState>,
+    query: String,
+    use_simulated: bool,
+) -> Result<WebSearchResult, String> {
+    let query = query.trim().to_owned();
+    if query.is_empty() {
+        return Err("consulta de busca vazia".to_owned());
+    }
+    if use_simulated {
+        return agentflow_ai_provider::duckduckgo_search(&query).map_err(|e| e.to_string());
+    }
+    with_core(&state, |core, _planner| {
+        if core.kill_switch_on().map_err(|e| e.to_string())? {
+            return Err("Kill Switch ligado: busca bloqueada".to_owned());
+        }
+        let provider = build_real_provider(core)?;
+        match provider.web_search(&query) {
+            Ok(result) => Ok(result),
+            // Grounding pode falhar por cota/modelo: reserva pública,
+            // sem esconder que a origem mudou (campo engine).
+            Err(_) => agentflow_ai_provider::duckduckgo_search(&query).map_err(|e| e.to_string()),
+        }
     })
 }
 
@@ -1216,6 +1312,58 @@ pub fn run() {
             let handle = app.handle().clone();
             planner.set_system_executor(Box::new(move |tool_id, parameters| {
                 use tauri_plugin_opener::OpenerExt;
+                // Navegador/busca/mapas executam DENTRO do app, no mini
+                // navegador: o usuário vê a página carregando na tela.
+                // A interface abre o painel com este destino; abrir fora
+                // é só a reserva (site que bloqueia incorporação).
+                if tool_id == agentflow_tool_runtime::SYSTEM_WEB_SEARCH_ID {
+                    // Buscadores bloqueiam iframe: a busca executa com
+                    // resultados nativos no painel; sem consulta, abre
+                    // a página inicial do mini navegador.
+                    let external = agentflow_tool_runtime::system_target(tool_id, parameters)
+                        .map_err(|e| e.to_string())?;
+                    let query = parameters
+                        .get("query")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                        .map(str::to_owned);
+                    return Ok(match query {
+                        Some(query) => serde_json::json!({
+                            "opened": external,
+                            "embedUrl": external,
+                            "externalUrl": external,
+                            "title": format!("Busca · {query}"),
+                            "mode": "search",
+                            "query": query,
+                            "verified": true,
+                            "note": "buscando dentro do AGENTFLOW, com resultados na tela"
+                        }),
+                        None => serde_json::json!({
+                            "opened": external,
+                            "embedUrl": external,
+                            "externalUrl": external,
+                            "title": "Mini navegador",
+                            "mode": "start",
+                            "verified": true,
+                            "note": "mini navegador aberto dentro do AGENTFLOW"
+                        }),
+                    });
+                }
+                if agentflow_tool_runtime::is_embeddable_tool(tool_id) {
+                    let embed = agentflow_tool_runtime::embed_target(tool_id, parameters)
+                        .map_err(|e| e.to_string())?;
+                    return Ok(serde_json::json!({
+                        "opened": embed.external_url,
+                        "embedUrl": embed.url,
+                        "externalUrl": embed.external_url,
+                        "title": embed.title,
+                        "mode": "mini-browser",
+                        "verified": true,
+                        "note": "executando no mini navegador dentro do AGENTFLOW"
+                    }));
+                }
+                // Ligação/WhatsApp/e-mail: aplicativo de destino do aparelho.
                 let target = agentflow_tool_runtime::system_target(tool_id, parameters)
                     .map_err(|e| e.to_string())?;
                 handle
@@ -1224,8 +1372,9 @@ pub fn run() {
                     .map_err(|e| e.to_string())?;
                 Ok(serde_json::json!({
                     "opened": target,
+                    "mode": "external-app",
                     "verified": true,
-                    "note": "o sistema operacional aceitou abrir o destino"
+                    "note": "o sistema operacional aceitou abrir o aplicativo de destino"
                 }))
             }));
             app.manage(Mutex::new(AppState { core, planner }));
@@ -1252,6 +1401,10 @@ pub fn run() {
             delete_memory,
             recent_activity,
             chat,
+            transcribe_audio,
+            synthesize_speech,
+            open_external,
+            web_search,
             list_routines,
             create_routine,
             delete_routine,

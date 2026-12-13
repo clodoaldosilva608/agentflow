@@ -136,10 +136,16 @@ interface PendingPlan {
 interface FileEntry { name: string; isDir: boolean; sizeBytes: number | null }
 interface ExecutionReport {
   taskId: string; toolId: string;
-  result: { path?: string; entries?: FileEntry[]; truncated?: boolean; verifiedCount?: number; content?: string; summary?: string; bytesWritten?: number; opened?: string; backup?: string | null };
+  result: { path?: string; entries?: FileEntry[]; truncated?: boolean; verifiedCount?: number; content?: string; summary?: string; bytesWritten?: number; opened?: string; backup?: string | null; embedUrl?: string; externalUrl?: string; title?: string; mode?: string; note?: string; query?: string };
   audit: { id: string; actor: string; action: string; decision: string; outcome: string }[];
 }
 interface Device { entityId: string; name: string; domain: string; state: string; available: boolean }
+interface ExecutionView {
+  title: string; url: string; externalUrl: string;
+  status: "loading" | "loaded"; reloadKey: number;
+  mode: "iframe" | "search" | "start"; query?: string;
+}
+interface SpeechAudio { audioBase64: string; mimeType: string }
 interface GatewayView {
   devices: { id: string; name: string; scopes: string[]; revoked: boolean }[];
   emergencyLock: boolean; brokerUrl: string;
@@ -182,9 +188,54 @@ function speechRecognition(): SpeechRecognitionLike | null {
   return Ctor ? new Ctor() : null;
 }
 
+/* Gravação de voz real: o WebView Android não transcreve sozinho,
+   então o app captura o microfone (Web Audio), monta um WAV mono
+   16 kHz e manda transcrever no provedor (Gemini). */
+function encodeWavBase64(chunks: Float32Array[], sampleRate: number): string {
+  const total = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
+  const merged = new Float32Array(total);
+  let offset = 0;
+  for (const chunk of chunks) { merged.set(chunk, offset); offset += chunk.length; }
+  const targetRate = 16000;
+  const ratio = sampleRate / targetRate;
+  const outLength = Math.floor(merged.length / ratio);
+  const pcm = new Int16Array(outLength);
+  for (let i = 0; i < outLength; i += 1) {
+    const start = Math.floor(i * ratio);
+    const end = Math.min(merged.length, Math.floor((i + 1) * ratio));
+    let sum = 0;
+    for (let j = start; j < end; j += 1) sum += merged[j];
+    const sample = Math.max(-1, Math.min(1, sum / Math.max(1, end - start)));
+    pcm[i] = Math.round(sample * 32767);
+  }
+  const buffer = new ArrayBuffer(44 + pcm.length * 2);
+  const view = new DataView(buffer);
+  const writeText = (pos: number, text: string) => {
+    for (let i = 0; i < text.length; i += 1) view.setUint8(pos + i, text.charCodeAt(i));
+  };
+  writeText(0, "RIFF"); view.setUint32(4, 36 + pcm.length * 2, true);
+  writeText(8, "WAVE"); writeText(12, "fmt ");
+  view.setUint32(16, 16, true); view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true); view.setUint32(24, targetRate, true);
+  view.setUint32(28, targetRate * 2, true); view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true); writeText(36, "data");
+  view.setUint32(40, pcm.length * 2, true);
+  pcm.forEach((sample, i) => view.setInt16(44 + i * 2, sample, true));
+  return bytesToBase64(new Uint8Array(buffer));
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  const step = 0x8000;
+  for (let i = 0; i < bytes.length; i += step) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + step));
+  }
+  return btoa(binary);
+}
+
 let speakingListener: ((speaking: boolean) => void) | null = null;
 
-function speak(text: string) {
+function speakFallback(text: string) {
   if (!("speechSynthesis" in window)) return;
   const utterance = new SpeechSynthesisUtterance(text);
   utterance.lang = "pt-BR";
@@ -238,6 +289,96 @@ function deviceIcon(domain: string): string {
   return ICONS.bulb;
 }
 
+interface WebSearchResult {
+  query: string; answer: string | null;
+  sources: { title: string; url: string }[]; engine: string;
+}
+
+/* Resultados de busca executados pelo núcleo e mostrados dentro do
+   app (buscadores bloqueiam iframe). Tocar numa fonte abre a página
+   no mini navegador. */
+function SearchResults({ query, simulated, onOpen, onStatus }: {
+  query: string; simulated: boolean;
+  onOpen: (url: string, title: string) => void;
+  onStatus: (status: "loading" | "loaded") => void;
+}) {
+  const [result, setResult] = useState<WebSearchResult | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    onStatus("loading");
+    invoke<WebSearchResult>("web_search", { query, useSimulated: simulated })
+      .then((data) => { if (!cancelled) { setResult(data); onStatus("loaded"); } })
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : String(err));
+          onStatus("loaded");
+        }
+      });
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [query]);
+  if (error) {
+    return (
+      <div className="execution-body">
+        <p className="banner banner-error" role="alert">
+          A busca dentro do app falhou: {error.slice(0, 200)}. Toque em
+          “Abrir fora” para pesquisar no navegador do aparelho.
+        </p>
+      </div>
+    );
+  }
+  if (!result) {
+    return <div className="execution-body"><p className="muted">Buscando “{query}” dentro do AGENTFLOW…</p></div>;
+  }
+  return (
+    <div className="execution-body">
+      <p className="muted small">Resultados de {result.engine} · executado dentro do app</p>
+      {result.answer && <p className="search-answer">{result.answer}</p>}
+      {result.sources.length === 0 && !result.answer && (
+        <p className="muted">
+          Sem resultado direto para “{query}”. Toque em “Abrir fora” para a
+          busca completa no navegador do aparelho.
+        </p>
+      )}
+      <ul className="search-sources">
+        {result.sources.map((source) => (
+          <li key={source.url}>
+            <button className="search-source" onClick={() => onOpen(source.url, source.title)}>
+              <strong>{source.title}</strong>
+              <span className="muted small">{source.url}</span>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/* Página inicial do mini navegador ("abre meu navegador"). */
+function BrowserStart({ onSearch }: { onSearch: (query: string) => void }) {
+  const [term, setTerm] = useState("");
+  return (
+    <div className="execution-body execution-start">
+      <h2>Mini navegador do AGENTFLOW</h2>
+      <p className="muted">
+        Pesquise sem sair do app: os resultados aparecem aqui dentro.
+        Sites abrem nesta tela; se um site bloquear a incorporação,
+        “Abrir fora” leva ao navegador do aparelho.
+      </p>
+      <div className="composer">
+        <input value={term} onChange={(e) => setTerm(e.target.value)}
+          onKeyDown={(e) => { if (e.key === "Enter" && term.trim()) onSearch(term.trim()); }}
+          placeholder="Pesquisar na web…" aria-label="Pesquisar na web" />
+        <button className="send-btn" aria-label="Pesquisar" disabled={!term.trim()}
+          onClick={() => onSearch(term.trim())}>
+          <Icon d={ICONS.send} size={20} />
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export function App() {
   const [screen, setScreen] = useState<Screen>(
     () => (typeof window !== "undefined" && window.innerWidth < 860 ? "chat" : "dashboard"),
@@ -267,13 +408,27 @@ export function App() {
   const [killSwitch, setKillSwitch] = useState(false);
   const [chatInput, setChatInput] = useState("");
   const [chatLog, setChatLog] = useState<{ role: string; text: string }[]>([]);
-  const [listening, setListening] = useState(false);
+  const [voicePhase, setVoicePhase] = useState<"idle" | "recording" | "transcribing">("idle");
+  const listening = voicePhase === "recording";
+  const [transcript, setTranscript] = useState<string | null>(null);
   const [speaking, setSpeaking] = useState(false);
   const [micLive, setMicLive] = useState(false);
+  const [execution, setExecution] = useState<ExecutionView | null>(null);
   const orbRef = useRef<HTMLDivElement | null>(null);
   const meterRef = useRef<{ stream: MediaStream; ctx: AudioContext; raf: number } | null>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
-  const [speakReplies, setSpeakReplies] = useState(false);
+  const recordingRef = useRef<{
+    target: "chat" | "objective";
+    chunks: Float32Array[];
+    sampleRate: number;
+    processor: ScriptProcessorNode | null;
+    recorder: MediaRecorder | null;
+    recorded: Blob[];
+    timer: number;
+  } | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const frameRef = useRef<HTMLIFrameElement | null>(null);
+  const [speakReplies, setSpeakReplies] = useState(true);
   const [routines, setRoutines] = useState<{ id: string; name: string; objective: string; folder: string; schedule: string; enabled: boolean }[]>([]);
   const [routineName, setRoutineName] = useState("");
   const [tasks, setTasks] = useState<{ id: string; objective: string; state: string }[]>([]);
@@ -456,6 +611,22 @@ export function App() {
   const approve = () => run(async () => {
     const result = await invoke<ExecutionReport>("approve_task", { useSimulated: simulated });
     setReport(result); setPlan(null);
+    if (result.result.embedUrl) {
+      // Execução visível: mini navegador dentro do próprio app.
+      setExecution({
+        title: result.result.title ?? "Mini navegador",
+        url: result.result.embedUrl,
+        externalUrl: result.result.externalUrl ?? result.result.embedUrl,
+        status: result.result.mode === "start" ? "loaded" : "loading", reloadKey: 0,
+        mode: result.result.mode === "search" ? "search"
+          : result.result.mode === "start" ? "start" : "iframe",
+        query: result.result.query,
+      });
+      setChatLog((log) => [...log, {
+        role: "assistant",
+        text: `Executando no mini navegador dentro do app: ${result.result.title ?? result.result.embedUrl}`,
+      }]);
+    }
     try { await invoke("notify", { title: "AGENTFLOW", body: "Tarefa executada e verificada." }); } catch { /* notificação opcional */ }
     void refreshPanels();
   });
@@ -472,7 +643,42 @@ export function App() {
     void refreshPanels();
   });
 
-  const sendChat = (text: string) => run(async () => {
+  /* Resposta falada de verdade: Gemini TTS pelo núcleo (chave no
+     cofre); se falhar, tenta a voz do aparelho e avisa — o texto
+     sempre fica na tela, o chat nunca trava por causa da voz. */
+  const speakReply = async (text: string) => {
+    audioRef.current?.pause();
+    if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+    if (!simulated) {
+      try {
+        const speech = await invoke<SpeechAudio>("synthesize_speech", {
+          text, useSimulated: simulated,
+        });
+        const audio = new Audio(`data:${speech.mimeType};base64,${speech.audioBase64}`);
+        audioRef.current = audio;
+        audio.onplay = () => setSpeaking(true);
+        audio.onended = () => setSpeaking(false);
+        audio.onerror = () => setSpeaking(false);
+        await audio.play();
+        return;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (!("speechSynthesis" in window)) {
+          setNotice(`Não consegui gerar a voz da resposta (${message.slice(0, 160)}). A resposta está na tela.`);
+          setSpeaking(false);
+          return;
+        }
+        setNotice("A voz do provedor falhou; usando a voz do aparelho.");
+      }
+    }
+    if ("speechSynthesis" in window) {
+      speakFallback(text);
+    } else if (simulated) {
+      setNotice("O provedor simulado não fala. Ative um perfil Google Gemini para ouvir as respostas.");
+    }
+  };
+
+  const sendChat = (text: string, fromVoice = false) => run(async () => {
     const message = text.trim();
     if (!message) return;
     setChatLog((log) => [...log, { role: "user", text: message }]);
@@ -481,7 +687,7 @@ export function App() {
       "chat", { message, useSimulated: simulated });
     setChatLog((log) => [...log, { role: "assistant", text: outcome.reply }]);
     if (outcome.plan) { setReport(null); setPlan(outcome.plan); }
-    if (speakReplies) speak(outcome.reply);
+    if (speakReplies || fromVoice) void speakReply(outcome.reply);
   });
 
   const stopMeter = () => {
@@ -495,78 +701,166 @@ export function App() {
     orbRef.current?.style.setProperty("--level", "0");
   };
 
-  /** Medidor real do microfone: RMS via Web Audio anima o globo. */
-  const startMeter = async (): Promise<boolean> => {
-    try {
-      if (!navigator.mediaDevices?.getUserMedia) return false;
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const ctx = new AudioContext();
-      const source = ctx.createMediaStreamSource(stream);
-      const analyser = ctx.createAnalyser();
-      analyser.fftSize = 512;
-      source.connect(analyser);
-      const data = new Uint8Array(analyser.fftSize);
-      const tick = () => {
-        analyser.getByteTimeDomainData(data);
-        let sum = 0;
-        for (const value of data) {
-          const centered = (value - 128) / 128;
-          sum += centered * centered;
-        }
-        const rms = Math.sqrt(sum / data.length);
-        const level = Math.min(1, rms * 4);
-        orbRef.current?.style.setProperty("--level", level.toFixed(3));
-        if (meterRef.current) meterRef.current.raf = requestAnimationFrame(tick);
-      };
-      meterRef.current = { stream, ctx, raf: requestAnimationFrame(tick) };
-      setMicLive(true);
-      return true;
-    } catch {
-      return false;
-    }
-  };
-
-  const stopListening = () => {
-    recognitionRef.current?.stop();
-    recognitionRef.current = null;
-    stopMeter();
-    setListening(false);
-  };
-
-  const listen = async (target: "chat" | "objective") => {
+  /** Reconhecimento do aparelho, quando existe (reserva honesta). */
+  const listenWithRecognition = (target: "chat" | "objective"): boolean => {
     const recognition = speechRecognition();
-    const meterOk = await startMeter();
-    if (!recognition && !meterOk) {
-      setNotice("Microfone/reconhecimento de voz não disponíveis neste aparelho ou permissão negada. Verifique a permissão de microfone do AGENTFLOW nas configurações do Android, ou use o texto.");
-      return;
-    }
-    setListening(true);
-    if (!recognition) {
-      // Globo reage ao som real, mas sem transcrição neste WebView:
-      // aviso honesto, sem fingir que entendeu.
-      setNotice("O globo está reagindo à sua voz, mas este aparelho não transcreve fala no app. Toque em Parar e digite a mensagem no Chat.");
-      return;
-    }
+    if (!recognition) return false;
     recognitionRef.current = recognition;
     recognition.lang = "pt-BR";
     recognition.interimResults = false;
     recognition.continuous = false;
+    setVoicePhase("recording");
     recognition.onresult = (event) => {
-      const transcript = event.results[0][0].transcript;
-      if (target === "chat") void sendChat(transcript);
-      else setObjective(transcript);
+      const text = event.results[0][0].transcript;
+      setTranscript(text);
+      if (target === "chat") void sendChat(text, true);
+      else setObjective(text);
     };
     recognition.onerror = () => {
-      stopMeter();
-      setListening(false);
-      setNotice("Não consegui ouvir. Verifique a permissão de microfone e tente de novo.");
+      setVoicePhase("idle");
+      setNotice("Não consegui ouvir. Verifique a permissão de microfone do AGENTFLOW nas configurações do Android e tente de novo.");
     };
-    recognition.onend = () => {
-      stopMeter();
-      setListening(false);
-    };
+    recognition.onend = () => setVoicePhase("idle");
     recognition.start();
+    return true;
   };
+
+  /**
+   * Botão de voz: grava o microfone de verdade (globo reagindo ao
+   * nível), e ao parar transcreve no provedor e envia ao agente.
+   */
+  const listen = async (target: "chat" | "objective") => {
+    if (voicePhase !== "idle") return;
+    setNotice(null);
+    setTranscript(null);
+    if (simulated) {
+      if (!listenWithRecognition(target)) {
+        setNotice("Voz precisa de um provedor com áudio: ative um perfil Google Gemini com a sua chave em Mais → Provedores de IA. O simulado não ouve nem fala.");
+      }
+      return;
+    }
+    let stream: MediaStream;
+    try {
+      if (!navigator.mediaDevices?.getUserMedia) throw new Error("sem microfone");
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch {
+      if (!listenWithRecognition(target)) {
+        setNotice("Microfone não disponível ou permissão negada. Autorize o microfone do AGENTFLOW nas configurações do Android, ou use o texto.");
+      }
+      return;
+    }
+    const ctx = new AudioContext();
+    const source = ctx.createMediaStreamSource(stream);
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 512;
+    source.connect(analyser);
+    const data = new Uint8Array(analyser.fftSize);
+    const tick = () => {
+      analyser.getByteTimeDomainData(data);
+      let sum = 0;
+      for (const value of data) {
+        const centered = (value - 128) / 128;
+        sum += centered * centered;
+      }
+      const level = Math.min(1, Math.sqrt(sum / data.length) * 4);
+      orbRef.current?.style.setProperty("--level", level.toFixed(3));
+      if (meterRef.current) meterRef.current.raf = requestAnimationFrame(tick);
+    };
+    meterRef.current = { stream, ctx, raf: requestAnimationFrame(tick) };
+    setMicLive(true);
+
+    const recording: NonNullable<typeof recordingRef.current> = {
+      target, chunks: [], sampleRate: ctx.sampleRate,
+      processor: null, recorder: null, recorded: [], timer: 0,
+    };
+    if (typeof ctx.createScriptProcessor === "function") {
+      const processor = ctx.createScriptProcessor(4096, 1, 1);
+      const mute = ctx.createGain();
+      mute.gain.value = 0;
+      processor.onaudioprocess = (event) => {
+        recording.chunks.push(new Float32Array(event.inputBuffer.getChannelData(0)));
+      };
+      source.connect(processor);
+      processor.connect(mute);
+      mute.connect(ctx.destination);
+      recording.processor = processor;
+    } else if (typeof MediaRecorder !== "undefined") {
+      const recorder = new MediaRecorder(stream);
+      recorder.ondataavailable = (event) => {
+        if (event.data.size > 0) recording.recorded.push(event.data);
+      };
+      recorder.start();
+      recording.recorder = recorder;
+    } else {
+      stopMeter();
+      if (!listenWithRecognition(target)) {
+        setNotice("Este aparelho não oferece gravação de áudio no app. Use o texto no Chat.");
+      }
+      return;
+    }
+    recording.timer = window.setTimeout(() => { void stopListening(); }, 60_000);
+    recordingRef.current = recording;
+    setVoicePhase("recording");
+  };
+
+  /** Parar: transcreve a gravação e entrega ao agente. */
+  const stopListening = async () => {
+    if (recognitionRef.current) {
+      recognitionRef.current.stop();
+      recognitionRef.current = null;
+      setVoicePhase("idle");
+      return;
+    }
+    const recording = recordingRef.current;
+    if (!recording) { setVoicePhase("idle"); return; }
+    recordingRef.current = null;
+    window.clearTimeout(recording.timer);
+    recording.processor?.disconnect();
+    let audioBase64 = "";
+    let mimeType = "audio/wav";
+    if (recording.recorder) {
+      const recorder = recording.recorder;
+      const stopped = new Promise<void>((resolve) => { recorder.onstop = () => resolve(); });
+      recorder.stop();
+      await stopped;
+      const blob = new Blob(recording.recorded, { type: recorder.mimeType || "audio/webm" });
+      mimeType = blob.type || "audio/webm";
+      audioBase64 = bytesToBase64(new Uint8Array(await blob.arrayBuffer()));
+    } else {
+      audioBase64 = encodeWavBase64(recording.chunks, recording.sampleRate);
+    }
+    stopMeter();
+    setVoicePhase("transcribing");
+    try {
+      const text = await invoke<string>("transcribe_audio", {
+        audioBase64, mimeType, useSimulated: simulated,
+      });
+      setTranscript(text);
+      setVoicePhase("idle");
+      if (recording.target === "chat") void sendChat(text, true);
+      else setObjective(text);
+    } catch (error) {
+      setVoicePhase("idle");
+      const message = error instanceof Error ? error.message : String(error);
+      setNotice(`Não consegui transcrever a sua fala: ${message.slice(0, 200)}`);
+    }
+  };
+
+  /** Sair da tela no meio da gravação descarta o áudio. */
+  const cancelListening = () => {
+    recognitionRef.current?.stop();
+    recognitionRef.current = null;
+    const recording = recordingRef.current;
+    if (recording) {
+      window.clearTimeout(recording.timer);
+      recording.processor?.disconnect();
+      try { recording.recorder?.stop(); } catch { /* já parado */ }
+      recordingRef.current = null;
+    }
+    stopMeter();
+    setVoicePhase("idle");
+  };
+
 
   useEffect(() => {
     speakingListener = setSpeaking;
@@ -574,7 +868,7 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    if (screen !== "voice") stopListening();
+    if (screen !== "voice" && voicePhase === "recording") cancelListening();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [screen]);
 
@@ -615,6 +909,90 @@ export function App() {
   const lastAssistant = [...chatLog].reverse().find((e) => e.role === "assistant");
   const lastUser = [...chatLog].reverse().find((e) => e.role === "user");
 
+  /* Painel de execução: o mini navegador dentro do próprio app.
+     A página carrega de verdade aqui (iframe); site que bloqueia
+     incorporação (X-Frame-Options/CSP) fica em branco — a barra
+     avisa e oferece abrir fora, sem fingir que carregou. */
+  const closeExecution = () => {
+    if (execution) {
+      setChatLog((log) => [...log, {
+        role: "assistant",
+        text: `Execução encerrada no mini navegador: ${execution.title}. O resultado e a auditoria estão no cartão acima.`,
+      }]);
+    }
+    setExecution(null);
+    setScreen("chat");
+  };
+  const openExternal = async (url: string) => {
+    try {
+      await invoke("open_external", { url });
+    } catch {
+      window.open(url, "_blank", "noreferrer");
+    }
+  };
+  const executionPanel = execution && (
+    <div className="execution" role="dialog" aria-label={`Executando: ${execution.title}`}>
+      <header className="execution-bar">
+        <button className="icon-btn" aria-label="Voltar"
+          onClick={() => { try { frameRef.current?.contentWindow?.history.back(); } catch { /* histórico da página */ } }}>
+          ‹
+        </button>
+        <div className="execution-title">
+          <strong>{execution.title}</strong>
+          <span className="muted small execution-url">{execution.url}</span>
+        </div>
+        <span className={`chip ${execution.status === "loaded" ? "chip-done" : "chip-wait"}`}>
+          {execution.status === "loaded" ? "Carregado" : "Abrindo…"}
+        </span>
+        <button className="icon-btn" aria-label="Recarregar"
+          onClick={() => setExecution({ ...execution, status: "loading", reloadKey: execution.reloadKey + 1 })}>
+          ↻
+        </button>
+        <button className="btn btn-small" onClick={() => void openExternal(execution.externalUrl)}>
+          Abrir fora
+        </button>
+        <button className="icon-btn" aria-label="Fechar execução" onClick={closeExecution}>✕</button>
+      </header>
+      <div className={`execution-progress ${execution.status === "loading" ? "execution-progress-live" : ""}`} aria-hidden="true" />
+      {execution.mode === "search" && execution.query ? (
+        <SearchResults
+          key={`${execution.query}-${execution.reloadKey}`}
+          query={execution.query}
+          simulated={simulated}
+          onStatus={(status) => setExecution((current) => (current ? { ...current, status } : current))}
+          onOpen={(url, title) => setExecution({
+            title, url, externalUrl: url, status: "loading", reloadKey: 0, mode: "iframe",
+          })}
+        />
+      ) : execution.mode === "start" ? (
+        <BrowserStart onSearch={(query) => setExecution({
+          title: `Busca · ${query}`,
+          url: `https://www.google.com/search?q=${encodeURIComponent(query)}`,
+          externalUrl: `https://www.google.com/search?q=${encodeURIComponent(query)}`,
+          status: "loading", reloadKey: 0, mode: "search", query,
+        })} />
+      ) : (
+        <iframe
+          key={execution.reloadKey}
+          ref={frameRef}
+          className="execution-frame"
+          title={execution.title}
+          src={execution.url}
+          sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox"
+          allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
+          onLoad={() => setExecution((current) => (current ? { ...current, status: "loaded" } : current))}
+        />
+      )}
+      {execution.mode === "iframe" && (
+        <p className="execution-hint">
+          Executando dentro do AGENTFLOW. Se a página ficar em branco, o site
+          bloqueia a incorporação — toque em “Abrir fora” para ver no
+          navegador do aparelho.
+        </p>
+      )}
+    </div>
+  );
+
   const approvalCard = plan && (
     <div className="approval" role="alertdialog" aria-label="Aprovação necessária">
       <div className="approval-head">
@@ -647,11 +1025,28 @@ export function App() {
           ? `${report.result.verifiedCount} itens em ${report.result.path}`
           : report.result.bytesWritten != null
             ? `${report.result.bytesWritten} bytes escritos em ${report.result.path}${report.result.backup ? ` (backup: ${report.result.backup})` : ""}`
-            : typeof report.result.opened === "string"
-              ? `Aberto no aparelho: ${report.result.opened}`
+            : report.result.embedUrl
+              ? `Executado no mini navegador dentro do app: ${report.result.title ?? report.result.embedUrl}`
+              : typeof report.result.opened === "string"
+                ? `Aberto no aplicativo de destino do aparelho: ${report.result.opened}`
               : report.result.path}
         {report.result.truncated ? " (lista truncada)" : ""} — verificado após a execução.
       </p>
+      {report.result.embedUrl && !execution && (
+        <div className="actions">
+          <button className="btn btn-primary" onClick={() => setExecution({
+            title: report.result.title ?? "Mini navegador",
+            url: report.result.embedUrl!,
+            externalUrl: report.result.externalUrl ?? report.result.embedUrl!,
+            status: report.result.mode === "start" ? "loaded" : "loading", reloadKey: 0,
+            mode: report.result.mode === "search" ? "search"
+              : report.result.mode === "start" ? "start" : "iframe",
+            query: report.result.query,
+          })}>
+            Ver execução no mini navegador
+          </button>
+        </div>
+      )}
       {(report.result.entries ?? []).length > 0 && (
         <ul className="files">
           {(report.result.entries ?? []).map((entry) => (
@@ -715,8 +1110,9 @@ export function App() {
             <button className="btn btn-primary" onClick={propose} disabled={busy || !folder.trim()}>
               Pedir proposta ao agente
             </button>
-            <button className="btn" disabled={busy || listening} onClick={() => void listen("objective")}>
-              <Icon d={ICONS.mic} size={18} /> {listening ? "Ouvindo…" : "Ditar objetivo"}
+            <button className="btn" disabled={busy || voicePhase === "transcribing"}
+              onClick={() => (listening ? void stopListening() : void listen("objective"))}>
+              <Icon d={ICONS.mic} size={18} /> {listening ? "Parar e transcrever" : voicePhase === "transcribing" ? "Transcrevendo…" : "Ditar objetivo"}
             </button>
           </div>
         </>
@@ -834,8 +1230,9 @@ export function App() {
             <h1>Como posso ajudar?</h1>
             <p className="muted">
               Converse por texto ou voz e peça ações de verdade: “abre meu
-              navegador”, “pesquisa…”, “liga para…”, “abre mapas…”. Eu proponho
-              e só executo depois da sua aprovação no cartão.
+              navegador”, “pesquisa…”, “liga para…”, “abre mapas…”. Eu proponho,
+              você aprova no cartão e a execução aparece aqui dentro do app,
+              no mini navegador.
             </p>
           </div>
         )}
@@ -865,9 +1262,14 @@ export function App() {
           <button className="send-btn" aria-label="Enviar" disabled={busy} onClick={() => void sendChat(chatInput)}>
             <Icon d={ICONS.send} size={20} />
           </button>
+        ) : listening ? (
+          <button className="send-btn send-btn-live" aria-label="Parar e enviar a fala"
+            onClick={() => void stopListening()}>
+            <span className="voice-stop" aria-hidden="true" />
+          </button>
         ) : (
-          <button className={`send-btn ${listening ? "send-btn-live" : ""}`} aria-label="Falar"
-            disabled={busy || listening} onClick={() => void listen("chat")}>
+          <button className="send-btn" aria-label="Falar"
+            disabled={busy || voicePhase === "transcribing"} onClick={() => void listen("chat")}>
             <Icon d={ICONS.voice} size={20} />
           </button>
         )}
@@ -886,7 +1288,7 @@ export function App() {
           <span className={`dot ${coreReady ? "dot-on" : "dot-off"}`} />
           {load.kind === "ready" ? `AGENTFLOW ${load.status.appVersion}` : "AGENTFLOW"}
         </span>
-        <button className="voice-close" aria-label="Fechar modo voz" onClick={() => setScreen("chat")}>✕</button>
+        <button className="voice-close" aria-label="Fechar modo voz" onClick={() => { cancelListening(); setScreen("chat"); }}>✕</button>
       </header>
       <div ref={orbRef} className={`orb-wrap ${listening ? "orb-live" : ""} ${speaking ? "orb-speaking" : ""} ${micLive ? "orb-meter" : ""}`} aria-hidden="true">
         <div className="orb" />
@@ -897,27 +1299,27 @@ export function App() {
         ))}
       </div>
       <p className="voice-transcript" aria-live="polite">
-        {listening ? (micLive ? "Ouvindo… o globo reage à sua voz." : "Ouvindo… fale agora.")
+        {listening ? "Ouvindo… fale e toque em Parar para enviar."
+          : voicePhase === "transcribing" ? "Transcrevendo a sua fala…"
           : speaking ? "Falando…"
+          : transcript ? `“${transcript}”`
           : lastUser ? `“${lastUser.text}”`
           : "Toque no microfone e fale com o AGENTFLOW."}
       </p>
-      {lastAssistant && !listening && <p className="voice-reply">{lastAssistant.text}</p>}
-      {plan && (
-        <button className="voice-pill" onClick={() => setScreen("chat")}>
-          Proposta aguardando sua aprovação — tocar para aprovar
-        </button>
+      {lastAssistant && !listening && voicePhase !== "transcribing" && (
+        <p className="voice-reply">{lastAssistant.text}</p>
       )}
+      {approvalCard}
       {noticeBar}
       <div className="voice-actions">
         {listening ? (
-          <button className="voice-mic voice-mic-live" onClick={stopListening}
-            aria-label="Parar de ouvir">
+          <button className="voice-mic voice-mic-live" onClick={() => void stopListening()}
+            aria-label="Parar e enviar a fala">
             <span className="voice-stop" aria-hidden="true" />
           </button>
         ) : (
           <button className="voice-mic"
-            disabled={busy} onClick={() => void listen("chat")}
+            disabled={busy || voicePhase === "transcribing"} onClick={() => void listen("chat")}
             aria-label="Falar com o AGENTFLOW">
             <Icon d={ICONS.mic} size={26} />
           </button>
@@ -927,13 +1329,15 @@ export function App() {
           Ouvir respostas
         </label>
         {lastAssistant && (
-          <button className="btn btn-dark" onClick={() => speak(lastAssistant.text)}>Ouvir de novo</button>
+          <button className="btn btn-dark" onClick={() => void speakReply(lastAssistant.text)}>Ouvir de novo</button>
         )}
       </div>
       <p className="voice-note">
-        Toque no microfone e fale: o globo se move com o som da sua voz.
-        Ações que mudam estado sempre pedem sua aprovação na tela — voz
-        sozinha não autoriza.
+        {simulated
+          ? "Voz precisa de um provedor com áudio: ative um perfil Google Gemini em Mais → Provedores de IA. O simulado não ouve nem fala."
+          : activeProfile?.provider === "gemini"
+            ? "Voz pelo Gemini: o app grava, transcreve a sua fala e responde falando. Ações pedem aprovação na tela e executam no mini navegador do app."
+            : "O provedor ativo não transcreve nem fala; ative um perfil Google Gemini para usar a voz completa."}
       </p>
     </div>
   );
@@ -1593,6 +1997,7 @@ export function App() {
       </aside>
 
       <main className="content">{screens[screen]}</main>
+      {executionPanel}
 
       <nav className="bottom-bar" aria-label="Navegação">
         {bottomTabs.map(([target, icon, label]) => {

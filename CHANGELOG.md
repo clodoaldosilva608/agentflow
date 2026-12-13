@@ -5,6 +5,35 @@ versionamento semântico a partir da primeira release.
 
 ## Não lançado
 
+## 0.9.9 — 2026-12-13
+
+- **Execução visível dentro do app (mini navegador)**: aprovar "abre
+  meu navegador", uma busca, um site ou mapas abre um **painel de
+  execução em tela cheia dentro do próprio AGENTFLOW**, com barra
+  (voltar, título/endereço, recarregar, abrir fora, fechar),
+  indicador "Abrindo…/Carregado" e a página carregando de verdade na
+  tela — não é mais só um link para clicar. Como buscadores bloqueiam
+  incorporação em iframe, a **busca executa com resultados nativos**
+  no painel (Google Search via Gemini, com fontes; reserva pública
+  DuckDuckGo sem chave) e "abre meu navegador" abre a página inicial
+  do mini navegador com campo de pesquisa. Mapas usam o embed oficial
+  do Google Maps; site que bloqueia incorporação
+  (`X-Frame-Options`/CSP) pode ficar em branco, e aí o botão
+  **Abrir fora** é a reserva honesta.
+  Ligação, WhatsApp e e-mail continuam abrindo o aplicativo de
+  destino, com isso explicado no cartão de aprovação.
+- **Botão de voz funcionando de verdade**: o app **grava o
+  microfone** (globo reagindo ao nível real), e ao parar
+  **transcreve a fala** com o provedor ativo (Gemini, áudio enviado
+  ao provedor com a sua chave) e entrega ao agente — no Chat, na
+  tela de Voz e ao ditar objetivo. Não depende mais do
+  reconhecimento do WebView, que não existe no Android.
+- **Resposta falada**: com "Ouvir as respostas em voz alta" ligado
+  (padrão), a resposta é sintetizada em voz (Gemini TTS) e tocada no
+  app, com o globo animando; se a síntese falhar (cota/modelo), o
+  texto fica na tela e o app avisa, sem travar. Provedor sem áudio
+  (ou o simulado) mostra diagnóstico claro na tela de Voz.
+
 ## 0.9.8 — 2026-12-13
 
 - **O chat e a voz agora executam tarefas reais, com aprovação**: peça

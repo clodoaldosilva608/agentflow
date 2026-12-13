@@ -22,7 +22,7 @@ tarefas reais no aparelho do usuário por meio de ferramentas: abrir o navegador
 (system.web_search sem consulta, ou system.open_url com endereço), pesquisar na web \
 (system.web_search), abrir mapas (system.open_maps), ligar (system.call), abrir o \
 WhatsApp (system.whatsapp), abrir o e-mail (system.email), consultar o sistema \
-(system.info) e controlar a casa inteligente quando configurada (home.*). \
+(system.info) e controlar a casa inteligente quando configurada (home.*). Navegador, busca e mapas executam no mini navegador dentro do próprio app, mostrando a página na tela; ligação, WhatsApp e e-mail abrem o aplicativo de destino. \
 Quando o usuário pedir uma dessas ações, CHAME a ferramenta correspondente em vez de \
 dizer que não consegue. Você apenas PROPÕE: o sistema mostra a consequência exata e só \
 executa após a aprovação do usuário na tela. Nunca afirme que já executou antes da \
@@ -711,23 +711,23 @@ fn consequence_for(tool_id: &str, resource: &str) -> String {
             "Consultar sistema operacional e arquitetura do dispositivo.".to_owned()
         }
         agentflow_tool_runtime::SYSTEM_OPEN_URL_ID => {
-            format!("Abrir {resource} no navegador padrão do aparelho.")
+            format!("Executar no mini navegador dentro do AGENTFLOW, mostrando {resource} na tela. Se o site bloquear a incorporação, você poderá abrir fora com um toque.")
         }
         agentflow_tool_runtime::SYSTEM_WEB_SEARCH_ID => {
-            format!("Abrir o navegador em {resource}.")
+            format!("Executar a busca dentro do AGENTFLOW e mostrar os resultados na tela, sem sair do app ({resource}).")
         }
         agentflow_tool_runtime::SYSTEM_OPEN_MAPS_ID => {
-            format!("Abrir o aplicativo de mapas em {resource}.")
+            format!("Mostrar o mapa dentro do AGENTFLOW, no mini navegador ({resource}).")
         }
         agentflow_tool_runtime::SYSTEM_CALL_ID => format!(
-            "Abrir o discador para ligar para {}. Confira o número antes de aprovar.",
+            "Abrir o aplicativo de telefone (discador) do aparelho para ligar para {}. Confira o número antes de aprovar; a ligação é feita por você.",
             resource.trim_start_matches("tel:")
         ),
         agentflow_tool_runtime::SYSTEM_WHATSAPP_ID => {
-            format!("Abrir o WhatsApp em {resource}. A mensagem só é enviada por você, no WhatsApp.")
+            format!("Abrir o aplicativo WhatsApp do aparelho em {resource}. A mensagem só é enviada por você, no WhatsApp.")
         }
         agentflow_tool_runtime::SYSTEM_EMAIL_ID => {
-            format!("Abrir o aplicativo de e-mail em {resource}. O envio é feito por você, no e-mail.")
+            format!("Abrir o aplicativo de e-mail do aparelho em {resource}. O envio é feito por você, no e-mail.")
         }
         _ => format!(
             "Listar (somente leitura) os arquivos de {resource}. Nada será alterado, movido ou excluído."

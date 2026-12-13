@@ -109,10 +109,29 @@ aprovação antes. Peça no **Chat** ou na tela de **Voz**, por exemplo:
 A IA propõe a ação, o cartão mostra **exatamente o que vai acontecer**
 (endereço, número, destino) e nada executa sem você tocar em
 **Aprovar**. Rejeitar/cancelar não executa nada, e o Kill Switch
-bloqueia tudo. Abrir um aplicativo arbitrário pelo nome ainda não é
-suportado (no Android isso exige intent/pacote específico); navegador,
-busca, mapas, discador, WhatsApp e e-mail abrem pelo destino padrão
-do sistema.
+bloqueia tudo.
+
+**Navegador, busca e mapas executam dentro do próprio app**: ao
+aprovar, abre um **mini navegador em tela cheia** (voltar, endereço,
+recarregar, fechar) mostrando a execução acontecendo sem sair do
+AGENTFLOW. A **busca mostra os resultados dentro do painel** (com
+Gemini, Google Search com fontes; sem ele, respostas instantâneas
+públicas do DuckDuckGo) porque buscadores bloqueiam incorporação em
+iframe; mapas usam o embed oficial do Google Maps. Um site que
+bloqueia incorporação pode ficar em branco, e o botão **Abrir fora**
+abre no navegador do aparelho. Ligação, WhatsApp e e-mail abrem o aplicativo de destino
+(o envio final é sempre seu). Abrir um aplicativo arbitrário pelo
+nome ainda não é suportado (no Android isso exige intent/pacote
+específico).
+
+**Voz de verdade** (com um perfil Google Gemini ativo): toque no
+microfone, fale — o globo reage à sua voz — e toque em parar. O app
+grava o áudio, **transcreve** com o Gemini e entrega ao agente; a
+resposta é **falada** no app (Gemini TTS) quando "Ouvir as respostas
+em voz alta" está ligado. O áudio gravado é enviado ao provedor para
+transcrição com a sua chave; nada é gravado em disco pelo app. O
+provedor simulado e provedores sem áudio não ouvem nem falam — a
+tela de Voz avisa.
 
 ### Provedores de IA e chaves de API
 
