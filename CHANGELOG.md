@@ -5,6 +5,12 @@ versionamento semântico a partir da primeira release.
 
 ## Não lançado
 
+## 0.3.1 — 2026-12-13
+
+- Correção de empacotamento: ícones `icon.ico` (Windows) e `icon.icns`
+  (macOS) adicionados ao bundle; a release v0.2.0 gerou instaladores Linux
+  e macOS, mas o job Windows falhou sem o `.ico`.
+
 ## 0.3.0 — 2026-12-13
 
 ### Fase 6 — Casa inteligente local (Home Assistant)
