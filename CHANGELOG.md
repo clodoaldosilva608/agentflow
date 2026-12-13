@@ -5,6 +5,21 @@ versionamento semântico a partir da primeira release.
 
 ## Não lançado
 
+## 0.4.0 — 2026-12-13
+
+### Fase 7 — Controle remoto seguro (gateway)
+
+- Novo crate `gateway`: comandos remotos assinados com Ed25519, escopo
+  mínimo (`home_read`/`home_control`/`home_critical`), validade máxima de
+  5 minutos, nonce anti-replay, revogação imediata e Emergency Lock.
+- Gateway sem portas abertas: busca comandos por conexão de saída num
+  broker substituível/auto-hospedável (`docs/gateway-protocol.md`).
+- Comando remoto verificado vira proposta local e ainda passa pela
+  política e aprovação do núcleo; comando recusado é auditado.
+- Tela de controle remoto: parear dispositivo pela chave pública, revogar,
+  Emergency Lock e buscar comandos. Escopo crítico não é concedido por
+  padrão.
+
 ## 0.3.1 — 2026-12-13
 
 - Correção de empacotamento: ícones `icon.ico` (Windows) e `icon.icns`

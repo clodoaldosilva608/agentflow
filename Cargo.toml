@@ -9,11 +9,12 @@ members = [
     "crates/tool-runtime",
     "crates/planner",
     "crates/smart-home",
+    "crates/gateway",
 ]
 exclude = ["apps/desktop/src-tauri"]
 
 [workspace.package]
-version = "0.3.1"
+version = "0.4.0"
 edition = "2021"
 license = "Apache-2.0"
 repository = "https://github.com/clodoaldosilva608/agentflow"
@@ -33,6 +34,9 @@ agentflow-agent-core = { path = "crates/agent-core" }
 agentflow-ai-provider = { path = "crates/ai-provider" }
 agentflow-tool-runtime = { path = "crates/tool-runtime" }
 agentflow-smart-home = { path = "crates/smart-home" }
+agentflow-gateway = { path = "crates/gateway" }
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
 ureq = { version = "2", features = ["json", "tls"] }
 
 [workspace.lints.rust]

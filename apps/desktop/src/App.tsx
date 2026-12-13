@@ -32,7 +32,8 @@ const ROADMAP = [
   { phase: "Fase 1", label: "Fundação: monorepo, contratos, SQLite, UI base", state: "concluída" },
   { phase: "Fase 2", label: "Provedor de IA, planner e primeira ferramenta real", state: "concluída" },
   { phase: "Fase 5", label: "Assistente: chat, voz por botão, rotinas e notificações", state: "concluída" },
-  { phase: "Fase 6", label: "Casa inteligente local com Home Assistant", state: "em andamento" },
+  { phase: "Fase 6", label: "Casa inteligente local com Home Assistant", state: "concluída" },
+  { phase: "Fase 7", label: "Controle remoto seguro com gateway", state: "em andamento" },
   { phase: "Fase 5", label: "Assistente por voz e texto", state: "planejada" },
   { phase: "Fase 6–7", label: "Casa inteligente e controle remoto seguro", state: "planejada" },
   { phase: "Fase 8", label: "Interoperabilidade MCP, AG-UI, Muse, OpenBot e Dots", state: "planejada" },
@@ -93,6 +94,11 @@ export function App() {
   const [homeToken, setHomeToken] = useState("");
   const [homeVersion, setHomeVersion] = useState<string | null>(null);
   const [devices, setDevices] = useState<{ entityId: string; name: string; domain: string; state: string; available: boolean }[]>([]);
+  const [gateway, setGateway] = useState<{ devices: { id: string; name: string; scopes: string[]; revoked: boolean }[]; emergencyLock: boolean; brokerUrl: string } | null>(null);
+  const [pairName, setPairName] = useState("");
+  const [pairKey, setPairKey] = useState("");
+  const [pairControl, setPairControl] = useState(true);
+  const [brokerUrl, setBrokerUrl] = useState("");
   const [activity, setActivity] = useState<{ messages: [string, string][]; audit: { id: string; actor: string; action: string; decision: string; outcome: string }[] } | null>(null);
 
   const refreshPanels = async () => {
@@ -444,6 +450,64 @@ export function App() {
             ))}
             {devices.length === 0 && <li className="muted">Nenhum dispositivo listado ainda.</li>}
           </ul>
+        </section>
+
+
+        <section className="card" aria-label="Controle remoto">
+          <h2>Controle remoto seguro</h2>
+          <p className="muted">
+            O gateway não abre portas da sua rede: ele busca comandos assinados
+            num broker substituível (conexão de saída) e só aceita dispositivos
+            pareados, com escopo mínimo, validade de 5 minutos e bloqueio de
+            repetição. Comando válido vira proposta aguardando a sua aprovação.
+          </p>
+          <div className="actions">
+            <button className="btn" disabled={busy} onClick={() => run(async () => {
+              const view = await invoke<{ devices: { id: string; name: string; scopes: string[]; revoked: boolean }[]; emergencyLock: boolean; brokerUrl: string }>("get_gateway");
+              setGateway(view); setBrokerUrl(view.brokerUrl);
+            })}>Ver dispositivos pareados</button>
+            <button className={gateway?.emergencyLock ? "btn btn-primary" : "btn btn-danger"} disabled={busy} onClick={() => run(async () => {
+              setGateway(await invoke("set_emergency_lock", { on: !gateway?.emergencyLock }));
+            })}>
+              {gateway?.emergencyLock ? "Emergency Lock ATIVO — liberar" : "Ativar Emergency Lock"}
+            </button>
+          </div>
+          <ul className="files">
+            {(gateway?.devices ?? []).map((device) => (
+              <li key={device.id}>
+                <span>{device.revoked ? "🚫" : "📱"} {device.name}
+                  <span className="muted"> · {device.scopes.join(", ")}{device.revoked ? " · revogado" : ""}</span>
+                </span>
+                {!device.revoked && (
+                  <button className="btn" disabled={busy} onClick={() => run(async () => {
+                    setGateway(await invoke("revoke_device", { id: device.id }));
+                  })}>Revogar</button>
+                )}
+              </li>
+            ))}
+            {(gateway?.devices ?? []).length === 0 && <li className="muted">Nenhum dispositivo pareado ainda.</li>}
+          </ul>
+          <div className="form-grid">
+            <label>Nome do dispositivo<input value={pairName} onChange={(e) => setPairName(e.target.value)} placeholder="Ex.: Celular" /></label>
+            <label>Chave pública do dispositivo (64 hex)<input value={pairKey} onChange={(e) => setPairKey(e.target.value)} placeholder="chave gerada no outro aparelho" autoComplete="off" /></label>
+            <label className="check">
+              <input type="checkbox" checked={pairControl} onChange={(e) => setPairControl(e.target.checked)} />
+              Permitir controlar dispositivos da casa (sem isso, só leitura)
+            </label>
+            <label>URL do broker<input value={brokerUrl} onChange={(e) => setBrokerUrl(e.target.value)} placeholder="https://seu-broker.exemplo" /></label>
+          </div>
+          <div className="actions">
+            <button className="btn" disabled={busy || !pairName.trim() || pairKey.trim().length !== 64} onClick={() => run(async () => {
+              setGateway(await invoke("pair_device", { name: pairName, publicKeyHex: pairKey, allowControl: pairControl, allowCritical: false }));
+              setPairName(""); setPairKey("");
+              setNotice("Dispositivo pareado. Ações críticas (fechadura/alarme) não foram concedidas.");
+            })}>Parear dispositivo</button>
+            <button className="btn" disabled={busy || !brokerUrl.trim()} onClick={() => run(async () => {
+              const plan = await invoke<PendingPlan | null>("poll_remote_commands", { brokerUrl });
+              if (plan) { setReport(null); setPlan(plan); setNotice("Comando remoto verificado aguardando sua aprovação."); }
+              else setNotice("Nenhum comando remoto válido pendente.");
+            })}>Buscar comandos remotos</button>
+          </div>
         </section>
 
         <section className="card" aria-label="Memória e segurança">

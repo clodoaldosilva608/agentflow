@@ -14,10 +14,11 @@ funcionalidade real, testes e documentação — detalhes e critérios em
 - [ ] **Fase 4 — Segurança** (em andamento): cofre do SO, auditoria, Kill Switch, revogação e anti-injection; sandbox de plugins na Fase 10
 - [x] **Fase 5 — Assistente**: chat contínuo, voz por botão
       (falar/ouvir), rotinas, tarefas e notificações do sistema
-- [ ] **Fase 6 — Smart home local** (em andamento): Home Assistant, dispositivos
+- [x] **Fase 6 — Smart home local**: Home Assistant, dispositivos
       com estado real confirmado, cenas e aprovação por ação; gateway
       dedicado e cômodos na sequência
-- [ ] **Fase 7 — Controle remoto** seguro da residência
+- [ ] **Fase 7 — Controle remoto** (em andamento): gateway com comandos
+      assinados, pareamento, revogação, Emergency Lock e broker de saída
 - [ ] **Fase 8 — Interoperabilidade**: MCP, AG-UI, Muse, OpenBot, Dots
 - [ ] **Fase 9 — Mobile** Android e iOS
 - [ ] **Fase 10 — Sync seletiva, SDKs e plugins**
