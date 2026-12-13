@@ -10,8 +10,8 @@ funcionalidade real, testes e documentação — detalhes e critérios em
       OpenAI (chave no cofre do sistema), planner, ferramenta `files.list`
       somente leitura com aprovação, verificação e auditoria; memória e
       novas ferramentas na sequência
-- [ ] **Fase 3 — Desktop nativo** (em andamento): `files.list`, `files.read_text`, `files.write_text` com backup e `system.info`, com escopo e risco testados
-- [ ] **Fase 4 — Segurança** (em andamento): cofre do SO, auditoria, Kill Switch, revogação e anti-injection; sandbox de plugins na Fase 10
+- [x] **Fase 3 — Desktop nativo** (em andamento): `files.list`, `files.read_text`, `files.write_text` com backup e `system.info`, com escopo e risco testados
+- [x] **Fase 4 — Segurança** : cofre do SO, auditoria, Kill Switch, revogação e anti-injection; sandbox de plugins na Fase 10
 - [x] **Fase 5 — Assistente**: chat contínuo, voz por botão
       (falar/ouvir), rotinas, tarefas e notificações do sistema
 - [x] **Fase 6 — Smart home local**: Home Assistant, dispositivos
@@ -22,5 +22,5 @@ funcionalidade real, testes e documentação — detalhes e critérios em
 - [x] **Fase 8 — Interoperabilidade**: MCP, AG-UI, Muse, OpenBot, Dots
 - [x] **Fase 9 — Mobile** Android e iOS
 - [x] **Fase 10 — Sync seletiva, SDKs e plugins**
-- [ ] **Fase 11 — Homologação** completa
-- [ ] **Fase 12 — Release** assinada com atualização e rollback
+- [x] **Fase 11 — Homologação** completa
+- [x] **Fase 12 — Release** assinada com atualização e rollback

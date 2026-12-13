@@ -24,7 +24,20 @@ changelog mesmo em `0.x`.
 
 ## Assinatura
 
-Builds ainda não são assinadas (Windows/macOS podem alertar na primeira
-abertura). Assinatura, notarização e atualização automática com rollback são
-critérios da Fase 12 do plano e serão registradas aqui quando existirem —
-até lá, nenhuma release deve ser anunciada como assinada.
+O workflow de release já aceita os segredos de assinatura
+(`APPLE_CERTIFICATE`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`,
+`APPLE_PASSWORD`, `APPLE_TEAM_ID` para macOS/notarização e
+`TAURI_SIGNING_PRIVATE_KEY` para artefatos de atualização). Enquanto os
+certificados do mantenedor não forem cadastrados nos segredos do
+repositório, as builds saem **não assinadas** (Windows/macOS podem alertar
+na primeira abertura) e nenhuma release deve ser anunciada como assinada.
+
+## Atualização e rollback
+
+- Cada release nasce em rascunho com instaladores dos três sistemas;
+  publicar é decisão do mantenedor após revisar os artefatos.
+- Rollback: republicar a release anterior como "latest" e orientar a
+  reinstalação; o banco local usa migrações versionadas e nunca é apagado
+  por atualização.
+- Atualização automática dentro do app entra com a chave pública do
+  updater configurada junto da assinatura.
