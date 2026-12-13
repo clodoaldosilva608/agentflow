@@ -5,6 +5,23 @@ versionamento semântico a partir da primeira release.
 
 ## Não lançado
 
+## 0.9.6 — 2026-12-13
+
+- **Correção definitiva do salvamento da chave**: colar a chave
+  **reutiliza o perfil existente do mesmo provedor** (o ativo primeiro)
+  em vez de criar um duplicado a cada colagem — antes a tela podia
+  mostrar/testar o perfil antigo "sem chave" e o chat seguia no
+  simulado. O backend devolve `savedId` (qual perfil foi salvo, sem
+  adivinhar pela posição), **relê a chave guardada antes de declarar
+  sucesso** (se não confirmar, erro claro e nada vira ativo) e, após o
+  teste de conexão OK, remove duplicados antigos sem chave do mesmo
+  provedor (perfil com chave nunca é removido nessa limpeza).
+- **Diagnóstico do armazenamento na tela de provedores**: linha de
+  status diz onde os segredos ficam (cofre do sistema ou arquivo
+  cifrado privado do app) com gravação/leitura verificadas por sonda.
+  No celular o segredo vai direto para o arquivo cifrado do app, sem
+  passar pelo cofre que não persiste no Android.
+
 ## 0.9.5 — 2026-12-13
 
 - **Correção: a chave agora é guardada de verdade no Android.** O

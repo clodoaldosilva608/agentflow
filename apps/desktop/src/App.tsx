@@ -22,6 +22,10 @@ interface ProviderProfileView {
   id: string; name: string; provider: string; baseUrl: string;
   model: string; active: boolean; hasKey: boolean;
 }
+interface SaveProviderResult {
+  profiles: ProviderProfileView[]; savedId: string; storage: string;
+}
+interface SecretStorageStatus { method: string; verified: boolean; detail: string }
 interface ProviderPreset {
   id: string; name: string; baseUrl: string; defaultModel: string;
   keyUrl: string; requiresKey: boolean; steps: string[];
@@ -248,6 +252,7 @@ export function App() {
   const [quickKey, setQuickKey] = useState("");
   const [makeActive, setMakeActive] = useState(true);
   const [testResult, setTestResult] = useState<string | null>(null);
+  const [storageStatus, setStorageStatus] = useState<SecretStorageStatus | null>(null);
   const [objective, setObjective] = useState("Liste os arquivos desta pasta e resuma o que há nela");
   const [folder, setFolder] = useState("");
   const [simulated, setSimulated] = useState(true);
@@ -350,38 +355,61 @@ export function App() {
     if (detected && detected !== presetId) choosePreset(detected);
   };
 
-  const testSavedProfile = async (profile: ProviderProfileView) => {
-    setTestResult(`Salvo. Testando a conexão com ${profile.name} (${profile.model})…`);
+  const testSavedProfile = async (profile: ProviderProfileView): Promise<boolean> => {
+    setTestResult(`Salvo — chave guardada em ${profile.name}. Testando a conexão (${profile.model})…`);
     try {
       const message = await invoke<string>("test_provider_profile", { id: profile.id });
       setTestResult(`✅ ${message}`);
       if (profile.active) setSimulated(false);
+      return true;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       const hint = profile.provider === "gemini"
         ? " Confira se a chave foi copiada inteira (sem espaços no meio) e gerada no Google AI Studio — os formatos AQ.… e AIza… são aceitos. Se persistir, gere uma chave nova no AI Studio e cole de novo."
         : " Confira se a chave foi copiada inteira e se a conta do provedor está ativa/com créditos.";
       setTestResult(`⚠️ Perfil salvo, mas o teste falhou: ${message}.${hint}`);
+      return false;
     }
   };
 
-  /* Salvar já testa a conexão automaticamente — sem toque separado. */
+  /* Salvar já testa a conexão automaticamente — sem toque separado.
+     O backend devolve savedId: testamos o perfil CERTO, sem adivinhar
+     pela posição na lista. */
   const saveAndTest = (input: {
     id: string | null; name: string; provider: string;
     baseUrl: string; model: string; key: string;
   }) => run(async () => {
-    const saved = await invoke<ProviderProfileView[]>("save_provider_profile", {
+    const result = await invoke<SaveProviderResult>("save_provider_profile", {
       id: input.id, name: input.name, provider: input.provider,
       baseUrl: input.baseUrl, model: input.model,
       apiKey: input.key.trim() || null, activate: makeActive,
     });
-    setProfiles(saved);
-    const current = saved.find((profile) => profile.id === input.id)
-      ?? saved[saved.length - 1];
-    if (current) {
-      setEditingId(current.id);
-      editProfile(current);
-      await testSavedProfile(current);
+    setProfiles(result.profiles);
+    setStorageStatus({
+      method: result.storage, verified: true,
+      detail: "chave gravada e relida com sucesso",
+    });
+    const current = result.profiles.find((profile) => profile.id === result.savedId);
+    if (!current) {
+      setTestResult("⚠️ O perfil salvo não foi encontrado na lista. Feche e abra o app e tente de novo.");
+      return;
+    }
+    setEditingId(current.id);
+    editProfile(current);
+    const ok = await testSavedProfile(current);
+    if (ok) {
+      // Limpeza segura: duplicados antigos SEM chave do mesmo provedor
+      // (sobras de colagens anteriores) saem; com chave, nunca.
+      try {
+        const cleanup = await invoke<{ profiles: ProviderProfileView[]; removed: number }>(
+          "cleanup_keyless_duplicates",
+          { provider: current.provider, keepId: current.id },
+        );
+        if (cleanup.removed > 0) {
+          setProfiles(cleanup.profiles);
+          setNotice(`${cleanup.removed} perfil(is) duplicado(s) sem chave removido(s).`);
+        }
+      } catch { /* limpeza é acessória; o salvamento já foi confirmado */ }
     }
   });
 
@@ -393,17 +421,20 @@ export function App() {
     });
   };
 
-  /* Fluxo em destaque: colar a chave → reconhecer → configurar → testar. */
+  /* Fluxo em destaque: colar a chave → reconhecer → configurar → testar.
+     Reutiliza o perfil existente do mesmo provedor (o ativo primeiro)
+     em vez de criar um duplicado a cada colagem. */
   const saveQuickKey = () => {
     const chosen = PROVIDER_PRESETS.find((presetItem) => presetItem.id === (detectedQuick ?? presetId))
       ?? PROVIDER_PRESETS[0];
-    const baseName = chosen.name;
-    const taken = profiles.filter((profile) => profile.name.startsWith(baseName)).length;
-    const name = taken === 0 ? baseName : `${baseName} ${taken + 1}`;
+    const existing = profiles.find((profile) => profile.provider === chosen.id && profile.active)
+      ?? profiles.find((profile) => profile.provider === chosen.id);
     const key = quickKey;
     setQuickKey("");
     saveAndTest({
-      id: null, name, provider: chosen.id,
+      id: existing?.id ?? null,
+      name: existing?.name ?? chosen.name,
+      provider: chosen.id,
       baseUrl: chosen.baseUrl, model: chosen.defaultModel, key,
     });
   };
@@ -553,6 +584,9 @@ export function App() {
       .then((saved) => {
         if (cancelled || !saved) return;
         setProfiles(saved);
+        void invoke<SecretStorageStatus>("secret_storage_status")
+          .then((status) => { if (!cancelled) setStorageStatus(status); })
+          .catch(() => { /* diagnóstico acessório */ });
         const active = saved.find((p) => p.active) ?? saved[0];
         if (active) editProfile(active);
         void refreshPanels();
@@ -1266,6 +1300,13 @@ export function App() {
           Cada chave fica só no <strong>cofre do aparelho</strong> — nunca no banco,
           nunca volta para esta tela.
         </p>
+        {storageStatus && (
+          <p className="muted small" role="status">
+            Armazenamento de segredos: <strong>{storageStatus.method}</strong>
+            {" — "}{storageStatus.verified ? "verificado" : "com problema"}
+            {" ("}{storageStatus.detail}{")"}.
+          </p>
+        )}
         <div className="quick-key">
           <label className="quick-key-label">Cole sua chave de API
             <input type="password" value={quickKey} autoComplete="off"
