@@ -519,3 +519,53 @@ p { line-height: 1.5; }
   background: #e8f7ee; color: #14532d; font-size: .95rem;
 }
 .detected-unknown { background: #fff7e0; color: #6b4e00; }
+
+/* Painel de execução: mini navegador dentro do app */
+.execution {
+  position: fixed; inset: 0; z-index: 60;
+  display: flex; flex-direction: column;
+  background: #fff;
+}
+.execution-bar {
+  display: flex; align-items: center; gap: 8px;
+  padding: calc(8px + env(safe-area-inset-top)) 10px 8px;
+  border-bottom: 1px solid var(--af-border);
+  background: #fff;
+}
+.execution-title { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.execution-title strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.execution-url { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.execution-bar .icon-btn { font-size: 20px; min-width: 40px; min-height: 40px; }
+.execution-progress { height: 3px; background: transparent; }
+.execution-progress-live {
+  background: linear-gradient(90deg, #0071e3, #64d2ff, #0071e3);
+  background-size: 200% 100%;
+  animation: execution-slide 1.1s linear infinite;
+}
+@keyframes execution-slide { from { background-position: 0 0; } to { background-position: 200% 0; } }
+.execution-frame { flex: 1; width: 100%; border: 0; background: #fff; }
+.execution-hint {
+  margin: 0; padding: 8px 14px calc(8px + env(safe-area-inset-bottom));
+  font-size: 12px; color: var(--af-text-muted);
+  border-top: 1px solid var(--af-border);
+}
+.voice-screen .approval { width: 100%; text-align: left; }
+.execution-bar .icon-btn, .execution-bar .btn { flex-shrink: 0; white-space: nowrap; }
+.execution-title { flex: 1 1 72px; }
+.execution-body { flex: 1; overflow-y: auto; padding: 16px; background: #fff; }
+.execution-start { display: flex; flex-direction: column; gap: 12px; }
+.search-answer { font-size: 1.02rem; }
+.search-sources { list-style: none; margin: 12px 0 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.search-source {
+  width: 100%; text-align: left; display: flex; flex-direction: column; gap: 2px;
+  padding: 12px 14px; border: 1px solid var(--af-border); border-radius: 14px;
+  background: #fff; overflow-wrap: anywhere;
+}
+@media (max-width: 520px) {
+  .execution-bar { gap: 5px; padding-left: 6px; padding-right: 6px; }
+  .execution-bar .icon-btn { min-width: 36px; min-height: 36px; font-size: 18px; }
+  .execution-url { display: none; }
+  .execution-title strong { font-size: 0.95rem; }
+  .execution-bar .chip { padding: 3px 8px; font-size: 0.78rem; }
+  .execution-bar .btn-small { padding: 7px 10px; }
+}

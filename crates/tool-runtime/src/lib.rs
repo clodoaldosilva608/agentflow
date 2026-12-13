@@ -476,7 +476,7 @@ fn system_manifest(
         risk,
         required_permissions: vec![permission.to_owned()],
         idempotent: false,
-        verification: "o sistema operacional aceitou abrir o destino".to_owned(),
+        verification: "destino validado e aberto para o usuário (mini navegador do app ou aplicativo de destino)".to_owned(),
     }
 }
 
@@ -486,7 +486,7 @@ pub fn system_manifests() -> Vec<ToolManifest> {
     vec![
         system_manifest(
             SYSTEM_OPEN_URL_ID,
-            "Abre um endereço https/http no navegador padrão do aparelho",
+            "Abre um endereço https/http no mini navegador dentro do próprio AGENTFLOW, mostrando a execução na tela",
             &serde_json::json!({ "url": { "type": "string" } }),
             &["url"],
             RiskLevel::Medium,
@@ -494,7 +494,7 @@ pub fn system_manifests() -> Vec<ToolManifest> {
         ),
         system_manifest(
             SYSTEM_WEB_SEARCH_ID,
-            "Abre o navegador com uma busca na web (sem consulta, abre a página inicial de busca)",
+            "Pesquisa na web no mini navegador dentro do próprio AGENTFLOW (sem consulta, abre a página inicial de busca)",
             &serde_json::json!({ "query": { "type": "string" } }),
             &[],
             RiskLevel::Medium,
@@ -502,7 +502,7 @@ pub fn system_manifests() -> Vec<ToolManifest> {
         ),
         system_manifest(
             SYSTEM_OPEN_MAPS_ID,
-            "Abre o aplicativo de mapas buscando um lugar ou endereço",
+            "Mostra um lugar ou endereço no mapa dentro do próprio AGENTFLOW (mini navegador)",
             &serde_json::json!({ "query": { "type": "string" } }),
             &["query"],
             RiskLevel::Medium,
@@ -551,6 +551,73 @@ pub fn is_system_tool(tool_id: &str) -> bool {
             | SYSTEM_WHATSAPP_ID
             | SYSTEM_EMAIL_ID
     )
+}
+
+/// Ferramentas que executam **dentro do app**, no mini navegador, para o
+/// usuário ver a execução acontecendo sem sair do AGENTFLOW.
+#[must_use]
+pub fn is_embeddable_tool(tool_id: &str) -> bool {
+    // Busca não entra: buscadores bloqueiam incorporação
+    // (frame-ancestors), então ela executa com resultados nativos no
+    // painel do app, buscados pelo núcleo.
+    matches!(tool_id, SYSTEM_OPEN_URL_ID | SYSTEM_OPEN_MAPS_ID)
+}
+
+/// Destino de execução visível: URL incorporável no mini navegador do
+/// app, URL externa equivalente (reserva, se o site bloquear
+/// incorporação) e título para a barra do painel.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EmbedTarget {
+    pub url: String,
+    pub external_url: String,
+    pub title: String,
+}
+
+/// Monta o destino do mini navegador para `system.open_url` e
+/// `system.open_maps` (embed oficial do Google Maps). Sites
+/// arbitrários podem bloquear com
+/// `X-Frame-Options`/CSP — nesse caso a interface oferece abrir fora,
+/// sem fingir que carregou.
+///
+/// # Errors
+/// Ferramenta não incorporável ou parâmetros inválidos (mesma
+/// validação de [`system_target`]).
+pub fn embed_target(
+    tool_id: &str,
+    parameters: &serde_json::Value,
+) -> Result<EmbedTarget, RuntimeError> {
+    let external_url = system_target(tool_id, parameters)?;
+    match tool_id {
+        SYSTEM_OPEN_URL_ID => {
+            let host = external_url
+                .split("://")
+                .nth(1)
+                .unwrap_or_default()
+                .split(['/', '?', '#'])
+                .next()
+                .unwrap_or_default()
+                .to_owned();
+            Ok(EmbedTarget {
+                title: format!("Mini navegador · {host}"),
+                url: external_url.clone(),
+                external_url,
+            })
+        }
+        SYSTEM_OPEN_MAPS_ID => {
+            let query = param(parameters, "query").ok_or_else(|| invalid("query ausente"))?;
+            Ok(EmbedTarget {
+                url: format!(
+                    "https://maps.google.com/maps?q={}&output=embed",
+                    percent_encode(query)
+                ),
+                external_url,
+                title: format!("Mapa · {query}"),
+            })
+        }
+        other => Err(RuntimeError::UnknownTool(format!(
+            "{other} não executa no mini navegador"
+        ))),
+    }
 }
 
 fn percent_encode(value: &str) -> String {
@@ -775,5 +842,44 @@ mod system_tests {
         assert!(
             system_target(SYSTEM_EMAIL_ID, &serde_json::json!({ "to": "sem-arroba" })).is_err()
         );
+    }
+
+    #[test]
+    fn mini_navegador_usa_destinos_incorporaveis_com_reserva_externa() {
+        // Busca não é iframe (buscadores bloqueiam incorporação): ela
+        // executa com resultados nativos buscados pelo núcleo.
+        assert!(!is_embeddable_tool(SYSTEM_WEB_SEARCH_ID));
+        assert!(embed_target(
+            SYSTEM_WEB_SEARCH_ID,
+            &serde_json::json!({ "query": "preço do café" })
+        )
+        .is_err());
+        // Mapas incorporado; site direto vai como está, com título do host.
+        let maps = embed_target(
+            SYSTEM_OPEN_MAPS_ID,
+            &serde_json::json!({ "query": "praia de boa viagem" }),
+        )
+        .unwrap();
+        assert_eq!(
+            maps.url,
+            "https://maps.google.com/maps?q=praia%20de%20boa%20viagem&output=embed"
+        );
+        let site = embed_target(
+            SYSTEM_OPEN_URL_ID,
+            &serde_json::json!({ "url": "example.com/pagina" }),
+        )
+        .unwrap();
+        assert_eq!(site.url, "https://example.com/pagina");
+        assert_eq!(site.external_url, site.url);
+        assert!(site.title.contains("example.com"));
+        // Ligação/WhatsApp/e-mail não embutem; esquema perigoso é recusado.
+        assert!(is_embeddable_tool(SYSTEM_OPEN_URL_ID));
+        assert!(!is_embeddable_tool(SYSTEM_CALL_ID));
+        assert!(embed_target(SYSTEM_CALL_ID, &serde_json::json!({ "number": "123" })).is_err());
+        assert!(embed_target(
+            SYSTEM_OPEN_URL_ID,
+            &serde_json::json!({ "url": "javascript:alert(1)" })
+        )
+        .is_err());
     }
 }
