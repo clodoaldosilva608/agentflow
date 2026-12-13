@@ -5,6 +5,19 @@ versionamento semântico a partir da primeira release.
 
 ## Não lançado
 
+### Fases 2–4 — memória, ferramentas desktop e segurança (em andamento)
+
+- Memória contextual do usuário (guardar, listar, apagar), injetada como
+  dado delimitado, nunca como instrução; histórico de conversas local.
+- Novas ferramentas reais: `files.read_text` (com resumo pelo modelo),
+  `files.write_text` (risco médio, backup do anterior, reverificação) e
+  `system.info`, todas com escopo concedido e recusa fora dele.
+- Cancelamento imediato de tarefa pendente.
+- Kill Switch que bloqueia propostas e execuções na hora; revogação de
+  concessões; conteúdo de arquivo/memória tratado como dado
+  (anti prompt-injection) no resumo e no contexto.
+- Tela desktop: memória, Kill Switch, histórico e auditoria.
+
 ### Fase 2 — Primeira fatia vertical (em andamento)
 
 - Provedor de IA compatível com OpenAI (OpenAI, OpenRouter, Ollama e

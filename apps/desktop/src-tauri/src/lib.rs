@@ -161,13 +161,117 @@ fn propose_task(
     })
 }
 
+fn build_provider(
+    core: &AgentCore,
+    use_simulated: bool,
+) -> Result<Box<dyn AiProvider>, String> {
+    if use_simulated {
+        return Ok(Box::new(MockProvider));
+    }
+    let key = stored_key().ok_or_else(|| {
+        "nenhuma chave de provedor no cofre; configure o provedor ou use o simulado".to_owned()
+    })?;
+    Ok(Box::new(OpenAiCompatibleProvider::new(
+        stored_config(core),
+        key,
+    )))
+}
+
 /// Aprova e executa a proposta pendente, com verificação e auditoria.
 #[tauri::command]
-fn approve_task(state: State<'_, SharedState>) -> Result<ExecutionReport, String> {
+fn approve_task(
+    state: State<'_, SharedState>,
+    use_simulated: bool,
+) -> Result<ExecutionReport, String> {
     with_core(&state, |core, planner| {
+        let provider = build_provider(core, use_simulated)?;
         planner
-            .approve_and_execute(core)
+            .approve_and_execute(core, provider.as_ref())
             .map_err(|e| e.to_string())
+    })
+}
+
+/// Cancela a proposta pendente imediatamente.
+#[tauri::command]
+fn cancel_task(state: State<'_, SharedState>) -> Result<(), String> {
+    with_core(&state, |core, planner| {
+        planner.cancel(core).map_err(|e| e.to_string())
+    })
+}
+
+/// Kill Switch: bloqueia propostas e execuções na hora.
+#[tauri::command]
+fn set_kill_switch(state: State<'_, SharedState>, on: bool) -> Result<bool, String> {
+    with_core(&state, |core, _planner| {
+        core.set_kill_switch(on).map_err(|e| e.to_string())?;
+        core.kill_switch_on().map_err(|e| e.to_string())
+    })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MemoryView {
+    id: String,
+    kind: String,
+    content: String,
+}
+
+/// Memória contextual do usuário.
+#[tauri::command]
+fn list_memory(state: State<'_, SharedState>) -> Result<Vec<MemoryView>, String> {
+    with_core(&state, |core, _planner| {
+        Ok(core
+            .list_memory()
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .map(|(id, kind, content)| MemoryView {
+                id: id.to_string(),
+                kind,
+                content,
+            })
+            .collect())
+    })
+}
+
+#[tauri::command]
+fn add_memory(
+    state: State<'_, SharedState>,
+    kind: String,
+    content: String,
+) -> Result<Vec<MemoryView>, String> {
+    with_core(&state, |core, _planner| {
+        core.add_memory(kind.trim(), content.trim())
+            .map_err(|e| e.to_string())?;
+        Ok(core
+            .list_memory()
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .map(|(id, kind, content)| MemoryView {
+                id: id.to_string(),
+                kind,
+                content,
+            })
+            .collect())
+    })
+}
+
+#[tauri::command]
+fn delete_memory(state: State<'_, SharedState>, id: String) -> Result<(), String> {
+    with_core(&state, |core, _planner| {
+        let uuid = id.parse().map_err(|_| "id inválido".to_owned())?;
+        core.delete_memory(uuid).map_err(|e| e.to_string())
+    })
+}
+
+/// Histórico recente e auditoria, para a tela de transparência.
+#[tauri::command]
+fn recent_activity(state: State<'_, SharedState>) -> Result<serde_json::Value, String> {
+    with_core(&state, |core, _planner| {
+        Ok(serde_json::json!({
+            "messages": core.recent_messages(20).map_err(|e| e.to_string())?,
+            "audit": core.recent_audit(20).map_err(|e| e.to_string())?,
+            "killSwitch": core.kill_switch_on().map_err(|e| e.to_string())?,
+        }))
     })
 }
 
@@ -202,7 +306,13 @@ pub fn run() {
             save_provider_config,
             propose_task,
             approve_task,
-            deny_task
+            deny_task,
+            cancel_task,
+            set_kill_switch,
+            list_memory,
+            add_memory,
+            delete_memory,
+            recent_activity
         ])
         .run(tauri::generate_context!())
         .expect("erro ao executar o AGENTFLOW Desktop");
