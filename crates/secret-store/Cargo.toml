@@ -8,7 +8,7 @@ rust-version.workspace = true
 description = "Armazenamento local cifrado de segredos do AGENTFLOW (fallback quando o cofre do SO não persiste, ex.: Android)"
 
 [dependencies]
-chacha20poly1305 = "0.10"
+chacha20poly1305 = "0.11"
 rand_core.workspace = true
 thiserror.workspace = true
 
