@@ -41,7 +41,7 @@ agentflow-gateway = { path = "crates/gateway" }
 agentflow-interop = { path = "crates/interop" }
 agentflow-plugins = { path = "crates/plugins" }
 agentflow-secret-store = { path = "crates/secret-store" }
-ed25519-dalek = { version = "2", features = ["rand_core"] }
+ed25519-dalek = { version = "3", features = ["rand_core"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
 ureq = { version = "2", features = ["json", "tls"] }
 
