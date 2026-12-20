@@ -29,7 +29,7 @@ serde_json = "1"
 thiserror = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 agentflow-shared-contracts = { path = "crates/shared-contracts" }
 agentflow-policy-engine = { path = "crates/policy-engine" }
 agentflow-tool-registry = { path = "crates/tool-registry" }
