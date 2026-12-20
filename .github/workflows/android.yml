@@ -65,7 +65,7 @@ jobs:
         run: |
           export NDK_HOME="$ANDROID_HOME/ndk/26.1.10909125"
           npx tauri android build --debug --apk --target aarch64 --verbose
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: agentflow-android-debug-apk
           path: apps/desktop/src-tauri/gen/android/app/build/outputs/apk/**/*.apk
